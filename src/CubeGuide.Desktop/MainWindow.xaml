@@ -1,0 +1,751 @@
+﻿<Window x:Class="CubeGuide.Desktop.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:h="http://helix-toolkit.org/wpf"
+        xmlns:vm="clr-namespace:CubeGuide.Desktop.ViewModels"
+        xmlns:controls="clr-namespace:CubeGuide.Desktop.Controls"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        mc:Ignorable="d" d:DataContext="{d:DesignInstance Type=vm:MainViewModel}"
+        Title="CubeGuide" Width="1440" Height="900" MinWidth="1150" MinHeight="720"
+        WindowStartupLocation="CenterScreen" Background="{StaticResource PaperBrush}"
+        FontFamily="Segoe UI Variable Text, Segoe UI" Foreground="{StaticResource InkBrush}"
+        TextOptions.TextFormattingMode="Ideal" Language="tr-TR">
+    <!--
+        Yapı: üç aşamalı akış (1 Küpü gir → 2 Kontrol et → 3 Çöz).
+        Ortada her zaman 3D küp; sağ panel yalnızca bulunulan aşamanın araçlarını gösterir.
+        Çözüm aşamasında küpün altında büyük hamle kartı belirir.
+    -->
+    <Grid>
+        <controls:PaperBackground/>
+
+        <Grid Margin="24,14,24,20">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+
+            <!-- ================= ÜST: logo · aşamalar · dosya ================= -->
+            <Grid Margin="0,0,0,10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <!-- Logo: siyah gövde üzerinde 2×2 çıkartma -->
+                    <Border Width="38" Height="38" CornerRadius="10" Background="{StaticResource PlasticBrush}" Padding="4"
+                            Effect="{StaticResource SoftShadow}">
+                        <UniformGrid Rows="2" Columns="2">
+                            <Border Background="#16A34A" CornerRadius="4" Margin="1.5"/>
+                            <Border Background="#DC2638" CornerRadius="4" Margin="1.5"/>
+                            <Border Background="#FFC107" CornerRadius="4" Margin="1.5"/>
+                            <Border Background="#1D5FD1" CornerRadius="4" Margin="1.5"/>
+                        </UniformGrid>
+                    </Border>
+                    <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
+                        <TextBlock Text="CubeGuide" FontFamily="{StaticResource DisplayFont}" FontSize="20" FontWeight="Bold"/>
+                        <TextBlock Text="Rubik küpü rehberi" Style="{StaticResource Hint}" Margin="0,-3,0,0"/>
+                    </StackPanel>
+                </StackPanel>
+
+                <!-- Aşama göstergesi -->
+                <Border Grid.Column="1" Background="{StaticResource SurfaceBrush}" CornerRadius="26" Padding="6"
+                        Effect="{StaticResource SoftShadow}">
+                    <StackPanel Orientation="Horizontal">
+                        <Button Style="{StaticResource StepButton}" Command="{Binding BackToInputCommand}"
+                                ToolTip="Küpü kamerayla tarayın veya renkleri elle girin">
+                            <StackPanel Orientation="Horizontal">
+                                <Border Width="28" Height="28" CornerRadius="14">
+                                    <Border.Style>
+                                        <Style TargetType="Border">
+                                            <Setter Property="Background" Value="{StaticResource GreenBrush}"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsInputStage}" Value="True">
+                                                    <Setter Property="Background" Value="{StaticResource InkBrush}"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Border.Style>
+                                    <TextBlock Foreground="White" FontWeight="Bold" FontSize="13" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Text" Value="✓"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsInputStage}" Value="True"><Setter Property="Text" Value="1"/></DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                </Border>
+                                <TextBlock Text="Küpü gir" Margin="9,0,0,0" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="13.5">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Foreground" Value="{StaticResource InkSoftBrush}"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsInputStage}" Value="True"><Setter Property="Foreground" Value="{StaticResource InkBrush}"/></DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </StackPanel>
+                        </Button>
+
+                        <Rectangle Width="26" Height="2" Fill="{StaticResource LineBrush}" VerticalAlignment="Center" Margin="2,0"/>
+
+                        <Button Style="{StaticResource StepButton}" Command="{Binding GoToReviewCommand}"
+                                ToolTip="Renkleri gerçek küpünüzle karşılaştırın, gerekirse düzeltin">
+                            <StackPanel Orientation="Horizontal">
+                                <Border Width="28" Height="28" CornerRadius="14">
+                                    <Border.Style>
+                                        <Style TargetType="Border">
+                                            <Setter Property="Background" Value="{StaticResource PaperDeepBrush}"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsReviewStage}" Value="True"><Setter Property="Background" Value="{StaticResource InkBrush}"/></DataTrigger>
+                                                <DataTrigger Binding="{Binding IsSolveStage}" Value="True"><Setter Property="Background" Value="{StaticResource GreenBrush}"/></DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Border.Style>
+                                    <TextBlock FontWeight="Bold" FontSize="13" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Text" Value="2"/>
+                                                <Setter Property="Foreground" Value="{StaticResource InkFaintBrush}"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsReviewStage}" Value="True"><Setter Property="Foreground" Value="White"/></DataTrigger>
+                                                    <DataTrigger Binding="{Binding IsSolveStage}" Value="True">
+                                                        <Setter Property="Text" Value="✓"/>
+                                                        <Setter Property="Foreground" Value="White"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                </Border>
+                                <TextBlock Text="Kontrol et" Margin="9,0,0,0" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="13.5">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Foreground" Value="{StaticResource InkFaintBrush}"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsReviewStage}" Value="True"><Setter Property="Foreground" Value="{StaticResource InkBrush}"/></DataTrigger>
+                                                <DataTrigger Binding="{Binding IsSolveStage}" Value="True"><Setter Property="Foreground" Value="{StaticResource InkSoftBrush}"/></DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </StackPanel>
+                        </Button>
+
+                        <Rectangle Width="26" Height="2" Fill="{StaticResource LineBrush}" VerticalAlignment="Center" Margin="2,0"/>
+
+                        <Button Style="{StaticResource StepButton}" Command="{Binding CreateSolutionCommand}"
+                                ToolTip="Küp geçerli olduğunda çözüm oluşturulur">
+                            <StackPanel Orientation="Horizontal">
+                                <Border Width="28" Height="28" CornerRadius="14">
+                                    <Border.Style>
+                                        <Style TargetType="Border">
+                                            <Setter Property="Background" Value="{StaticResource PaperDeepBrush}"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsSolveStage}" Value="True"><Setter Property="Background" Value="{StaticResource InkBrush}"/></DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Border.Style>
+                                    <TextBlock Text="3" FontWeight="Bold" FontSize="13" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Foreground" Value="{StaticResource InkFaintBrush}"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsSolveStage}" Value="True"><Setter Property="Foreground" Value="White"/></DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                </Border>
+                                <TextBlock Text="Çöz" Margin="9,0,0,0" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="13.5">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Foreground" Value="{StaticResource InkFaintBrush}"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsSolveStage}" Value="True"><Setter Property="Foreground" Value="{StaticResource InkBrush}"/></DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
+                </Border>
+
+                <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <Button Style="{StaticResource PillButton}" Click="Load_Click" IsEnabled="{Binding CanUseFiles}"
+                            ToolTip="Kaydedilmiş bir oturumu yükler; dosya içeriği doğrulanır.">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource Icon}" Text="&#xE8E5;" FontSize="14" Margin="0,0,7,0"/>
+                            <TextBlock Text="Yükle"/>
+                        </StackPanel>
+                    </Button>
+                    <Button Style="{StaticResource PillButton}" Click="Save_Click" IsEnabled="{Binding CanUseFiles}"
+                            ToolTip="Başlangıç durumu, çözüm, mevcut adım ve yön referansı JSON olarak kaydedilir.">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource Icon}" Text="&#xE74E;" FontSize="14" Margin="0,0,7,0"/>
+                            <TextBlock Text="Kaydet"/>
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </Grid>
+
+            <!-- ================= İÇERİK ================= -->
+            <Grid Grid.Row="1">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="420"/>
+                </Grid.ColumnDefinitions>
+
+                <!-- ===== SAHNE: 3D küp ===== -->
+                <Grid Grid.Column="0" Margin="0,0,24,0">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+
+                    <!-- Turntable: kamera dönerken "yukarı" hep U yüzü kalır; küpün mantıksal yönü hiç değişmez. -->
+                    <h:HelixViewport3D x:Name="Viewport"
+                                       ModelUpDirection="0,1,0" CameraRotationMode="Turntable"
+                                       RotateGesture="LeftClick" IsPanEnabled="False"
+                                       ShowViewCube="False" ShowCoordinateSystem="False"
+                                       IsHeadLightEnabled="True" ZoomExtentsWhenLoaded="False"
+                                       IsInertiaEnabled="True" CameraInertiaFactor="0.88" Background="Transparent">
+                        <h:HelixViewport3D.Camera>
+                            <PerspectiveCamera Position="5.6,4.8,7.8" LookDirection="-5.6,-4.8,-7.8" UpDirection="0,1,0" FieldOfView="40"/>
+                        </h:HelixViewport3D.Camera>
+                        <ModelVisual3D>
+                            <ModelVisual3D.Content>
+                                <Model3DGroup>
+                                    <AmbientLight Color="#7A7A7A"/>
+                                    <DirectionalLight Color="#4A4540" Direction="-0.4,-1,-0.6"/>
+                                </Model3DGroup>
+                            </ModelVisual3D.Content>
+                        </ModelVisual3D>
+                    </h:HelixViewport3D>
+
+                    <!-- Durum mesajı: üstte ortada, değişince yumuşakça belirir -->
+                    <Border VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,6,0,0" Padding="16,8" CornerRadius="18"
+                            Background="{StaticResource InkBrush}" MaxWidth="720" IsHitTestVisible="False">
+                        <TextBlock Text="{Binding StatusMessage, NotifyOnTargetUpdated=True}" Foreground="White" FontSize="12.5"
+                                   TextWrapping="Wrap" TextAlignment="Center">
+                            <TextBlock.Triggers>
+                                <EventTrigger RoutedEvent="Binding.TargetUpdated">
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetProperty="Opacity" From="0.2" To="1" Duration="0:0:0.35"/>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </EventTrigger>
+                            </TextBlock.Triggers>
+                        </TextBlock>
+                    </Border>
+
+                    <!-- Sol alt: sabit yön referansı -->
+                    <Border VerticalAlignment="Bottom" HorizontalAlignment="Left" Margin="0,0,0,10" Padding="12,8" CornerRadius="14"
+                            Background="#CCFFFFFF" IsHitTestVisible="False">
+                        <StackPanel>
+                            <TextBlock Text="Yön referansı (kameradan bağımsız)" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource InkFaintBrush}"/>
+                            <TextBlock Text="{Binding ReferenceText}" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource InkSoftBrush}"/>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Sağ alt: görünüm düğmeleri -->
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Bottom" HorizontalAlignment="Right" Margin="0,0,0,8">
+                        <Button Style="{StaticResource PillButton}" Background="#CCFFFFFF" Click="FocusHintFace_Click" IsEnabled="{Binding HasHintFace}"
+                                ToolTip="Kamerayı dönecek yüzü görecek şekilde çevirir. Küpün kendisi ve hamle yönleri değişmez.">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Style="{StaticResource Icon}" Text="&#xE7B3;" FontSize="14" Margin="0,0,7,0"/>
+                                <TextBlock Text="Dönecek yüze bak"/>
+                            </StackPanel>
+                        </Button>
+                        <Button Style="{StaticResource PillButton}" Background="#CCFFFFFF" Click="ResetView_Click"
+                                ToolTip="Varsayılan görünüm: ön (F), sağ (R) ve üst (U) yüzler görünür.">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Style="{StaticResource Icon}" Text="&#xE80F;" FontSize="14" Margin="0,0,7,0"/>
+                                <TextBlock Text="Görünümü sıfırla"/>
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
+
+                    <TextBlock Text="Sürükle: döndür · Tekerlek: yakınlaştır" Style="{StaticResource Hint}" IsHitTestVisible="False"
+                               HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,10,52"/>
+
+                    <!-- ===== Çözüm aşaması: büyük hamle kartı ===== -->
+                    <Border Grid.Row="1" Style="{StaticResource Card}" Margin="0,8,0,0" Padding="18"
+                            Visibility="{Binding IsSolveStage, Converter={StaticResource BoolToVisibility}}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="300"/>
+                            </Grid.ColumnDefinitions>
+
+                            <!-- Hamle rozeti: dönecek yüzün renginde, siyah gövdeli bir çıkartma gibi -->
+                            <Border Width="112" Height="112" CornerRadius="24" Background="{StaticResource PlasticBrush}" Padding="8"
+                                    VerticalAlignment="Top" RenderTransformOrigin="0.5,0.5" Effect="{StaticResource SoftShadow}">
+                                <Border.RenderTransform><ScaleTransform x:Name="BadgeScale"/></Border.RenderTransform>
+                                <Border CornerRadius="17" Background="{Binding CurrentMoveFill}">
+                                    <TextBlock Text="{Binding CurrentMoveNotation, NotifyOnTargetUpdated=True}" Foreground="{Binding CurrentMoveForeground}"
+                                               FontFamily="{StaticResource NotationFont}" FontSize="44" FontWeight="Black"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <TextBlock.Triggers>
+                                            <!-- Yeni hamlede rozet çıkartma gibi "yapışır": küçükten büyür, hafifçe esner -->
+                                            <EventTrigger RoutedEvent="Binding.TargetUpdated">
+                                                <BeginStoryboard>
+                                                    <Storyboard>
+                                                        <DoubleAnimation Storyboard.TargetName="BadgeScale" Storyboard.TargetProperty="ScaleX" From="0.6" To="1" Duration="0:0:0.5">
+                                                            <DoubleAnimation.EasingFunction><ElasticEase Oscillations="1" Springiness="5" EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                                        </DoubleAnimation>
+                                                        <DoubleAnimation Storyboard.TargetName="BadgeScale" Storyboard.TargetProperty="ScaleY" From="0.6" To="1" Duration="0:0:0.5">
+                                                            <DoubleAnimation.EasingFunction><ElasticEase Oscillations="1" Springiness="5" EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                                        </DoubleAnimation>
+                                                    </Storyboard>
+                                                </BeginStoryboard>
+                                            </EventTrigger>
+                                        </TextBlock.Triggers>
+                                    </TextBlock>
+                                </Border>
+                            </Border>
+
+                            <StackPanel Grid.Column="1" Margin="20,2,20,0" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding StepText}" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource InkFaintBrush}" Margin="0,0,0,4"/>
+                                <TextBlock Text="{Binding CurrentMoveDescription, NotifyOnTargetUpdated=True}" FontSize="15" LineHeight="22"
+                                           Foreground="{StaticResource InkBrush}" TextWrapping="Wrap">
+                                    <TextBlock.Triggers>
+                                        <EventTrigger RoutedEvent="Binding.TargetUpdated">
+                                            <BeginStoryboard>
+                                                <Storyboard>
+                                                    <DoubleAnimation Storyboard.TargetProperty="Opacity" From="0" To="1" Duration="0:0:0.35"/>
+                                                </Storyboard>
+                                            </BeginStoryboard>
+                                        </EventTrigger>
+                                    </TextBlock.Triggers>
+                                </TextBlock>
+                                <!-- Gerçek küp uyarısı: geri alma veya başa dönmede -->
+                                <Border Style="{StaticResource Callout}" Background="{StaticResource OrangeSoftBrush}" Margin="0,12,0,0"
+                                        Visibility="{Binding HasRealCubeWarning, Converter={StaticResource BoolToVisibility}}">
+                                    <DockPanel>
+                                        <TextBlock DockPanel.Dock="Left" Style="{StaticResource Icon}" Text="&#xE7A7;" Foreground="{StaticResource OrangeDarkBrush}"
+                                                   Margin="0,0,10,0" VerticalAlignment="Top"/>
+                                        <TextBlock Text="{Binding RealCubeWarning}" TextWrapping="Wrap" FontSize="13" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource OrangeDarkBrush}"/>
+                                    </DockPanel>
+                                </Border>
+                            </StackPanel>
+
+                            <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                                <Button Style="{StaticResource PrimaryButton}" Command="{Binding ConfirmMoveCommand}" Padding="16,14"
+                                        ToolTip="Gerçek küpünüzde bu hamleyi yaptıysanız basın. Uygulama bunu otomatik doğrulamaz.">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Style="{StaticResource Icon}" Text="&#xE73E;" Margin="0,0,9,0"/>
+                                        <TextBlock Text="Hamleyi yaptım"/>
+                                    </StackPanel>
+                                </Button>
+                                <UniformGrid Columns="2">
+                                    <Button Command="{Binding ShowMoveCommand}" Padding="8,9" FontSize="12.5">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Style="{StaticResource Icon}" Text="&#xE768;" FontSize="12" Margin="0,0,6,0"/>
+                                            <TextBlock Text="Hamleyi göster"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button Command="{Binding ReplayMoveCommand}" Padding="8,9" FontSize="12.5">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Style="{StaticResource Icon}" Text="&#xE72C;" FontSize="12" Margin="0,0,6,0"/>
+                                            <TextBlock Text="Tekrar göster"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button Style="{StaticResource OrangeButton}" Command="{Binding StepBackCommand}" Padding="8,9" FontSize="12.5"
+                                            ToolTip="Son hamleyi geri alır. Gerçek küpünüzde de ters hamleyi yapmanız gerekir.">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Style="{StaticResource Icon}" Text="&#xE72B;" FontSize="12" Margin="0,0,6,0"/>
+                                            <TextBlock Text="Önceki adım"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button Command="{Binding RestartCommand}" Padding="8,9" FontSize="12.5">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Style="{StaticResource Icon}" Text="&#xE777;" FontSize="12" Margin="0,0,6,0"/>
+                                            <TextBlock Text="Başa dön"/>
+                                        </StackPanel>
+                                    </Button>
+                                </UniformGrid>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+                </Grid>
+
+                <!-- ===== SAĞ PANEL: aşamaya göre değişir ===== -->
+                <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto" Padding="0,0,6,0">
+                    <Grid>
+                        <!-- ===== 1 · KÜPÜ GİR ===== -->
+                        <StackPanel Style="{StaticResource StagePanel}" Visibility="{Binding IsInputStage, Converter={StaticResource BoolToVisibility}}">
+                            <TextBlock Text="Küpünü uygulamaya aktar" Style="{StaticResource Title}" Margin="4,8,0,6"/>
+                            <TextBlock Style="{StaticResource Body}" Margin="4,0,0,18"
+                                       Text="Elindeki karışık küpün renklerini iki yoldan girebilirsin. Sonra renkleri birlikte kontrol edip çözüme geçeceğiz."/>
+
+                            <Button Style="{StaticResource OptionCard}" Click="Scan_Click" IsEnabled="{Binding CanEdit}">
+                                <DockPanel>
+                                    <Border DockPanel.Dock="Left" Width="52" Height="52" CornerRadius="16" Background="{StaticResource BlueSoftBrush}" Margin="0,0,14,0">
+                                        <TextBlock Style="{StaticResource Icon}" Text="&#xE722;" FontSize="24" Foreground="{StaticResource BlueBrush}" HorizontalAlignment="Center"/>
+                                    </Border>
+                                    <TextBlock DockPanel.Dock="Right" Style="{StaticResource Icon}" Text="&#xE76C;" Foreground="{StaticResource InkFaintBrush}"/>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <TextBlock Text="Kamerayla tara" FontSize="16" FontWeight="Bold"/>
+                                        <TextBlock Text="Laptop kamerana altı yüzü sırayla göster; renkler otomatik okunur." Style="{StaticResource Body}" FontSize="12.5" LineHeight="18"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Button>
+
+                            <Button Style="{StaticResource OptionCard}" Command="{Binding StartManualEntryCommand}">
+                                <DockPanel>
+                                    <Border DockPanel.Dock="Left" Width="52" Height="52" CornerRadius="16" Background="{StaticResource OrangeSoftBrush}" Margin="0,0,14,0">
+                                        <TextBlock Style="{StaticResource Icon}" Text="&#xE70F;" FontSize="22" Foreground="{StaticResource OrangeBrush}" HorizontalAlignment="Center"/>
+                                    </Border>
+                                    <TextBlock DockPanel.Dock="Right" Style="{StaticResource Icon}" Text="&#xE76C;" Foreground="{StaticResource InkFaintBrush}"/>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <TextBlock Text="Renkleri elle gir" FontSize="16" FontWeight="Bold"/>
+                                        <TextBlock Text="Küpün açılımında kareleri tek tek boya. Kamera yoksa veya ışık kötüyse ideal." Style="{StaticResource Body}" FontSize="12.5" LineHeight="18"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Button>
+
+                            <WrapPanel Margin="0,4,0,18">
+                                <Button Style="{StaticResource PillButton}" Command="{Binding StartWithScrambleCommand}"
+                                        ToolTip="Rastgele karıştırılmış bir küple uygulamayı dene">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Style="{StaticResource Icon}" Text="&#xE8B1;" FontSize="14" Margin="0,0,7,0"/>
+                                        <TextBlock Text="Deneme küpüyle başla"/>
+                                    </StackPanel>
+                                </Button>
+                                <Button Style="{StaticResource PillButton}" Click="Load_Click" IsEnabled="{Binding CanUseFiles}">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Style="{StaticResource Icon}" Text="&#xE8E5;" FontSize="14" Margin="0,0,7,0"/>
+                                        <TextBlock Text="Kayıttan devam et"/>
+                                    </StackPanel>
+                                </Button>
+                            </WrapPanel>
+
+                            <Border Style="{StaticResource Callout}">
+                                <DockPanel>
+                                    <TextBlock DockPanel.Dock="Left" Style="{StaticResource Icon}" Text="&#xE946;" Foreground="{StaticResource BlueBrush}"
+                                               Margin="0,0,10,0" VerticalAlignment="Top"/>
+                                    <TextBlock Style="{StaticResource Body}" FontSize="12.5" Foreground="{StaticResource BlueDarkBrush}"
+                                               Text="Küpü baştan sona aynı şekilde tut: yeşil merkezli yüz sana dönük (Ön), beyaz merkezli yüz yukarıda (Üst). Tüm talimatlar bu tutuşa göre yazılır."/>
+                                </DockPanel>
+                            </Border>
+                        </StackPanel>
+
+                        <!-- ===== 2 · KONTROL ET ===== -->
+                        <StackPanel Style="{StaticResource StagePanel}" Visibility="{Binding IsReviewStage, Converter={StaticResource BoolToVisibility}}">
+                            <!-- Kamera taraması sonrası kontrol bandı -->
+                            <Border Style="{StaticResource Card}" Background="{StaticResource YellowSoftBrush}"
+                                    Visibility="{Binding IsScanReviewPending, Converter={StaticResource BoolToVisibility}}">
+                                <StackPanel>
+                                    <TextBlock Text="Taramayı kontrol et" Style="{StaticResource Heading}"/>
+                                    <TextBlock Style="{StaticResource Body}">
+                                        <Run Text="Açılımdaki renkleri gerçek küpünle tek tek karşılaştır."/>
+                                        <Run Text="{Binding UncertainCount, Mode=OneWay}" FontWeight="Bold" Foreground="{StaticResource InkBrush}"/>
+                                        <Run Text="kare belirsiz (yanıp sönen çerçeveli). Yanlış olanı paletten renk seçip kareye tıklayarak düzelt."/>
+                                    </TextBlock>
+                                    <TextBlock Text="{Binding ScanNotes}" Style="{StaticResource Body}" Margin="0,8,0,0" FontSize="12.5"
+                                               Foreground="{StaticResource BlueDarkBrush}"
+                                               Visibility="{Binding HasScanNotes, Converter={StaticResource BoolToVisibility}}"/>
+                                    <Button Style="{StaticResource PrimaryButton}" Margin="0,12,0,0" Command="{Binding ConfirmScanReviewCommand}">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Style="{StaticResource Icon}" Text="&#xE73E;" Margin="0,0,8,0"/>
+                                            <TextBlock Text="Kontrol ettim"/>
+                                        </StackPanel>
+                                    </Button>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource Card}">
+                                <StackPanel>
+                                    <DockPanel Margin="0,0,0,10">
+                                        <Button DockPanel.Dock="Right" Style="{StaticResource PillButton}" Command="{Binding ClearStickersCommand}"
+                                                ToolTip="Merkezler dışındaki tüm kareleri boşaltır">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Style="{StaticResource Icon}" Text="&#xE75C;" FontSize="13" Margin="0,0,6,0"/>
+                                                <TextBlock Text="Boşalt"/>
+                                            </StackPanel>
+                                        </Button>
+                                        <TextBlock Text="Küpün açılımı" Style="{StaticResource Heading}" Margin="0" VerticalAlignment="Center"/>
+                                    </DockPanel>
+
+                                    <!-- Açılım: her yüz gerçek küpteki gibi siyah gövde üzerinde -->
+                                    <Viewbox Stretch="Uniform" StretchDirection="DownOnly" Margin="0,4,0,0">
+                                    <Grid Width="388" Height="292">
+                                        <Canvas Margin="4" IsHitTestVisible="False">
+                                            <Border Canvas.Left="94" Canvas.Top="-4" Width="95" Height="95" CornerRadius="10" Background="{StaticResource PlasticBrush}"/>
+                                            <Border Canvas.Left="-4" Canvas.Top="94" Width="95" Height="95" CornerRadius="10" Background="{StaticResource PlasticBrush}"/>
+                                            <Border Canvas.Left="94" Canvas.Top="94" Width="95" Height="95" CornerRadius="10" Background="{StaticResource PlasticBrush}"/>
+                                            <Border Canvas.Left="192" Canvas.Top="94" Width="95" Height="95" CornerRadius="10" Background="{StaticResource PlasticBrush}"/>
+                                            <Border Canvas.Left="290" Canvas.Top="94" Width="95" Height="95" CornerRadius="10" Background="{StaticResource PlasticBrush}"/>
+                                            <Border Canvas.Left="94" Canvas.Top="192" Width="95" Height="95" CornerRadius="10" Background="{StaticResource PlasticBrush}"/>
+                                        </Canvas>
+                                        <ItemsControl ItemsSource="{Binding Stickers}" Margin="4" IsEnabled="{Binding CanEdit}">
+                                            <ItemsControl.ItemsPanel>
+                                                <ItemsPanelTemplate><Canvas/></ItemsPanelTemplate>
+                                            </ItemsControl.ItemsPanel>
+                                            <ItemsControl.ItemContainerStyle>
+                                                <Style TargetType="ContentPresenter">
+                                                    <Setter Property="Canvas.Left" Value="{Binding X}"/>
+                                                    <Setter Property="Canvas.Top" Value="{Binding Y}"/>
+                                                </Style>
+                                            </ItemsControl.ItemContainerStyle>
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Grid>
+                                                        <Button Style="{StaticResource StickerButton}" Width="27" Height="27"
+                                                                Background="{Binding Fill}" ToolTip="{Binding ToolTip}"
+                                                                Command="{Binding DataContext.PaintStickerCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                                CommandParameter="{Binding}">
+                                                            <TextBlock Text="{Binding Label}" FontWeight="Black" FontSize="11" Foreground="#99000000"
+                                                                       Visibility="{Binding IsCenter, Converter={StaticResource BoolToVisibility}}"/>
+                                                        </Button>
+                                                        <!-- Belirsiz kare: yanıp sönen sarı çerçeve -->
+                                                        <Border CornerRadius="8" BorderBrush="{StaticResource YellowBrush}" BorderThickness="3"
+                                                                Margin="-4" IsHitTestVisible="False"
+                                                                Visibility="{Binding IsUncertain, Converter={StaticResource BoolToVisibility}}">
+                                                            <Border.Triggers>
+                                                                <EventTrigger RoutedEvent="Loaded">
+                                                                    <BeginStoryboard>
+                                                                        <Storyboard RepeatBehavior="Forever" AutoReverse="True">
+                                                                            <DoubleAnimation Storyboard.TargetProperty="Opacity" From="1" To="0.2" Duration="0:0:0.7"/>
+                                                                        </Storyboard>
+                                                                    </BeginStoryboard>
+                                                                </EventTrigger>
+                                                            </Border.Triggers>
+                                                        </Border>
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </Grid>
+                                    </Viewbox>
+
+                                    <!-- Palet: çıkartma şeklinde renkler -->
+                                    <TextBlock Text="Renk seç, sonra kareye tıkla" Style="{StaticResource Hint}" Margin="0,12,0,6"/>
+                                    <ItemsControl ItemsSource="{Binding Palette}">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate><UniformGrid Columns="7"/></ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Button Command="{Binding DataContext.SelectPaletteColorCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                        CommandParameter="{Binding}" ToolTip="{Binding Name}" Margin="3" Cursor="Hand">
+                                                    <Button.Template>
+                                                        <ControlTemplate TargetType="Button">
+                                                            <Grid>
+                                                                <Border x:Name="Ring" CornerRadius="12" BorderBrush="{StaticResource InkBrush}" BorderThickness="2.5" Opacity="0"/>
+                                                                <Border Margin="4" Height="36" CornerRadius="9" Background="{StaticResource PlasticBrush}" Padding="3">
+                                                                    <Border CornerRadius="6" Background="{Binding Fill}"/>
+                                                                </Border>
+                                                            </Grid>
+                                                            <ControlTemplate.Triggers>
+                                                                <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                                                                    <Setter TargetName="Ring" Property="Opacity" Value="1"/>
+                                                                </DataTrigger>
+                                                                <Trigger Property="IsMouseOver" Value="True">
+                                                                    <Setter TargetName="Ring" Property="Opacity" Value="0.35"/>
+                                                                </Trigger>
+                                                            </ControlTemplate.Triggers>
+                                                        </ControlTemplate>
+                                                    </Button.Template>
+                                                </Button>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                    <TextBlock Style="{StaticResource Hint}" Margin="0,8,0,0"
+                                               Text="Her yüz, o yüze doğrudan bakılıyormuş gibi gösterilir. U'nun üst kenarı B'ye, D'nin üst kenarı F'ye komşudur."/>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Doğrulama -->
+                            <Border Style="{StaticResource Card}" Padding="18,14">
+                                <StackPanel>
+                                    <DockPanel>
+                                        <Border DockPanel.Dock="Left" Width="30" Height="30" CornerRadius="15" Margin="0,0,12,0" VerticalAlignment="Top">
+                                            <Border.Style>
+                                                <Style TargetType="Border">
+                                                    <Setter Property="Background" Value="{StaticResource RedSoftBrush}"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsCubeValid}" Value="True">
+                                                            <Setter Property="Background" Value="{StaticResource GreenSoftBrush}"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Border.Style>
+                                            <TextBlock FontSize="14" HorizontalAlignment="Center">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock" BasedOn="{StaticResource Icon}">
+                                                        <Setter Property="Text" Value="&#xE711;"/>
+                                                        <Setter Property="Foreground" Value="{StaticResource RedBrush}"/>
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsCubeValid}" Value="True">
+                                                                <Setter Property="Text" Value="&#xE73E;"/>
+                                                                <Setter Property="Foreground" Value="{StaticResource GreenBrush}"/>
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                            </TextBlock>
+                                        </Border>
+                                        <TextBlock Text="{Binding ValidationSummary}" Style="{StaticResource Body}" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource InkBrush}" VerticalAlignment="Center"/>
+                                    </DockPanel>
+                                    <ItemsControl ItemsSource="{Binding ValidationErrors}" Margin="42,6,0,0">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <TextBlock Text="{Binding StringFormat=• {0}}" Style="{StaticResource Body}" FontSize="12.5"
+                                                           Foreground="{StaticResource RedBrush}" Margin="0,2"/>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                    <ItemsControl ItemsSource="{Binding ValidationWarnings}" Margin="42,0,0,0">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <TextBlock Text="{Binding StringFormat=Uyarı: {0}}" Style="{StaticResource Body}" FontSize="12.5"
+                                                           Foreground="{StaticResource OrangeDarkBrush}" Margin="0,2"/>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </StackPanel>
+                            </Border>
+
+                            <Button Style="{StaticResource PrimaryButton}" Command="{Binding CreateSolutionCommand}" Padding="18,16" FontSize="16" Margin="0,2,0,6">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="Çözüme geç"/>
+                                    <TextBlock Style="{StaticResource Icon}" Text="&#xE72A;" Margin="10,0,0,0" FontSize="15"/>
+                                </StackPanel>
+                            </Button>
+                            <TextBlock Style="{StaticResource Hint}" TextAlignment="Center" Margin="0,0,0,10"
+                                       Text="Küp geçerli olduğunda (ve taramayı onayladığında) etkinleşir. Çözüm arka planda hesaplanır ve kendi motorumuzda doğrulanır."/>
+
+                            <!-- Serbest hamleler: isteyen için, varsayılan kapalı -->
+                            <Border Style="{StaticResource Card}" Padding="18,14">
+                                <StackPanel>
+                                    <CheckBox IsChecked="{Binding ShowFreeMoves}">
+                                        <TextBlock Text="Serbest hamleler (deneme ve öğrenme)" FontWeight="SemiBold" FontSize="13"/>
+                                    </CheckBox>
+                                    <StackPanel Margin="0,12,0,0" Style="{StaticResource RevealPanel}"
+                                                Visibility="{Binding ShowFreeMoves, Converter={StaticResource BoolToVisibility}}">
+                                        <ItemsControl ItemsSource="{Binding MoveButtons}">
+                                            <ItemsControl.ItemsPanel>
+                                                <ItemsPanelTemplate><UniformGrid Columns="6"/></ItemsPanelTemplate>
+                                            </ItemsControl.ItemsPanel>
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Button Style="{StaticResource MoveButton}" Content="{Binding Notation}" ToolTip="{Binding ToolTip}" Margin="2"
+                                                            Command="{Binding DataContext.QueueMoveCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                            CommandParameter="{Binding Notation}"/>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                        <DockPanel Margin="0,8,0,0">
+                                            <Button DockPanel.Dock="Right" Content="Uygula" Command="{Binding ApplyMoveInputCommand}"/>
+                                            <TextBox Text="{Binding MoveInput, UpdateSourceTrigger=PropertyChanged}" FontFamily="{StaticResource NotationFont}"
+                                                     FontWeight="SemiBold" FontSize="14" VerticalContentAlignment="Center">
+                                                <TextBox.InputBindings>
+                                                    <KeyBinding Key="Enter" Command="{Binding ApplyMoveInputCommand}"/>
+                                                </TextBox.InputBindings>
+                                            </TextBox>
+                                        </DockPanel>
+                                        <WrapPanel Margin="0,4,0,0">
+                                            <Button Style="{StaticResource PillButton}" Content="Karıştır" Command="{Binding ScrambleCommand}"/>
+                                            <Button Style="{StaticResource PillButton}" Content="Çözülmüş yap" Command="{Binding ResetToSolvedCommand}"/>
+                                            <Button Style="{StaticResource PillButton}" Content="Sırayı iptal et" Command="{Binding ClearQueueCommand}"/>
+                                        </WrapPanel>
+                                        <TextBlock Text="{Binding LastScramble, StringFormat=Son karıştırma: {0}}" Style="{StaticResource Hint}" Margin="4,4,0,0"
+                                                   Visibility="{Binding HasScramble, Converter={StaticResource BoolToVisibility}}"/>
+                                        <DockPanel Margin="4,10,4,0">
+                                            <TextBlock DockPanel.Dock="Left" Text="Animasyon" Style="{StaticResource Hint}" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                                            <TextBlock DockPanel.Dock="Right" Text="{Binding AnimationDurationMs, StringFormat={}{0:0} ms}" Style="{StaticResource Hint}"
+                                                       VerticalAlignment="Center" Margin="12,0,0,0"/>
+                                            <Slider Minimum="80" Maximum="1500" Value="{Binding AnimationDurationMs}" TickFrequency="10" IsSnapToTickEnabled="True"/>
+                                        </DockPanel>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+
+                        <!-- ===== 3 · ÇÖZ ===== -->
+                        <StackPanel Style="{StaticResource StagePanel}" Visibility="{Binding IsSolveStage, Converter={StaticResource BoolToVisibility}}">
+                            <Border Style="{StaticResource Card}">
+                                <StackPanel>
+                                    <DockPanel Margin="0,0,0,6">
+                                        <TextBlock DockPanel.Dock="Right" FontWeight="Bold" FontSize="13" VerticalAlignment="Center"
+                                                   Text="{Binding SolveProgress, StringFormat={}{0:P0}}" Foreground="{StaticResource GreenBrush}"/>
+                                        <TextBlock Text="Çözüm yolu" Style="{StaticResource Heading}" Margin="0"/>
+                                    </DockPanel>
+                                    <ProgressBar Style="{StaticResource InkProgress}" Value="{Binding SolveProgress, Mode=OneWay}" Margin="0,4,0,8"/>
+                                    <TextBlock Text="{Binding SolutionInfo}" Style="{StaticResource Hint}" Margin="0,0,0,12"/>
+
+                                    <!-- Hamleler: her biri döndürülen yüzün renginde küçük bir çıkartma -->
+                                    <ItemsControl ItemsSource="{Binding SolutionMoves}">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Grid Margin="0,0,6,8" ToolTip="{Binding Number, StringFormat={}{0}. hamle}">
+                                                    <Border x:Name="Ring" CornerRadius="12" BorderBrush="{StaticResource InkBrush}" BorderThickness="2.5"
+                                                            Margin="-4" Opacity="0"/>
+                                                    <Border x:Name="Chip" Width="46" Height="40" CornerRadius="10" Background="{StaticResource PlasticBrush}" Padding="3">
+                                                        <Border CornerRadius="7" Background="{Binding Fill}">
+                                                            <TextBlock Text="{Binding Notation}" Foreground="{Binding Foreground}" FontFamily="{StaticResource NotationFont}"
+                                                                       FontWeight="Black" FontSize="14" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                        </Border>
+                                                    </Border>
+                                                </Grid>
+                                                <DataTemplate.Triggers>
+                                                    <DataTrigger Binding="{Binding Status}" Value="Done">
+                                                        <Setter TargetName="Chip" Property="Opacity" Value="0.25"/>
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding Status}" Value="Current">
+                                                        <Setter TargetName="Ring" Property="Opacity" Value="1"/>
+                                                    </DataTrigger>
+                                                </DataTemplate.Triggers>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource Card}" Padding="18,14">
+                                <StackPanel>
+                                    <DockPanel>
+                                        <TextBlock DockPanel.Dock="Right" Text="{Binding AnimationDurationMs, StringFormat={}{0:0} ms}" Style="{StaticResource Hint}"/>
+                                        <TextBlock Text="Animasyon hızı" FontWeight="SemiBold" FontSize="13"/>
+                                    </DockPanel>
+                                    <Slider Minimum="80" Maximum="1500" Value="{Binding AnimationDurationMs}" TickFrequency="10" IsSnapToTickEnabled="True" Margin="0,6,0,0"/>
+                                    <Grid>
+                                        <TextBlock Style="{StaticResource Hint}" Text="Hızlı" HorizontalAlignment="Left"/>
+                                        <TextBlock Style="{StaticResource Hint}" Text="Yavaş" HorizontalAlignment="Right"/>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource Callout}" Margin="0,0,0,10">
+                                <TextBlock Style="{StaticResource Body}" FontSize="12.5" Foreground="{StaticResource BlueDarkBrush}"
+                                           Text="Uygulama gerçek küpünü göremez: ilerleme yalnızca senin “Hamleyi yaptım” onayına dayanır. Bir hamleyi kaçırdıysan “Önceki adım” ile geri gel."/>
+                            </Border>
+
+                            <Button Style="{StaticResource PillButton}" HorizontalAlignment="Left" Command="{Binding LeaveSolveModeCommand}">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Style="{StaticResource Icon}" Text="&#xE72B;" FontSize="13" Margin="0,0,7,0"/>
+                                    <TextBlock Text="Çözümden çık, renklere dön"/>
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+                    </Grid>
+                </ScrollViewer>
+            </Grid>
+        </Grid>
+    </Grid>
+</Window>

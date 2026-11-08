@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/CubeGuide.Core/CubeGuide.Core.csproj" />
+    <Project Path="src/CubeGuide.Desktop/CubeGuide.Desktop.csproj" />
+    <Project Path="src/CubeGuide.Solver/CubeGuide.Solver.csproj" />
+    <Project Path="src/CubeGuide.Vision/CubeGuide.Vision.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/CubeGuide.Tests/CubeGuide.Tests.csproj" />
+  </Folder>
+</Solution>
