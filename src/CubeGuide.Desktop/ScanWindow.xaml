@@ -71,6 +71,14 @@
                                     <TextBlock Text="Kameraya dön"/>
                                 </StackPanel>
                             </Button>
+                            <Button Style="{StaticResource PillButton}" Command="{Binding SaveRawFrameCommand}" Margin="0,0,8,0"
+                                    Visibility="{Binding IsCameraMode, Converter={StaticResource BoolToVisibility}}"
+                                    ToolTip="Kameranın ham görüntüsünü (işaretler olmadan) kaydeder; algılama ayarı için.">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Style="{StaticResource Icon}" Text="&#xE722;" FontSize="13" Margin="0,0,6,0"/>
+                                    <TextBlock Text="Kareyi kaydet"/>
+                                </StackPanel>
+                            </Button>
                             <Button Style="{StaticResource PillButton}" Click="LoadPhoto_Click"
                                     ToolTip="Kamera yerine bu yüzün fotoğrafını kullan. Yüz bulunamazsa dört köşesine tıklarsın.">
                                 <StackPanel Orientation="Horizontal">

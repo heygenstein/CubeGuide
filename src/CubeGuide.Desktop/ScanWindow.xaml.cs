@@ -27,7 +27,7 @@ public partial class ScanWindow : Window
 
         // Rehber küp = TARANAN küp: boş başlar, tarama ilerledikçe canlı olarak dolar.
         GuideViewport.Children.Add(guide.Visual);
-        ViewModel.PreviewCubeChanged += (cube, preview) => guide.ShowState(cube, preview);
+        ViewModel.PreviewCubeChanged += (cube, preview, measured) => guide.ShowState(cube, preview, measured);
         ViewModel.RefreshPreview();
 
         // Ayna görünümü açıkken 3D küpün GÖRÜNTÜSÜ de aynalanır; böylece kameradaki yüz ile küpteki yüz

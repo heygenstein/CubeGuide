@@ -67,6 +67,40 @@ public class VisionTests(ITestOutputHelper output)
         Assert.True(correct >= total * 0.9, $"{correct}/{total}");
     }
 
+    /// <summary>
+    /// Tarama akışı gibi: her adımda, ÖNCEKİ adımlarda çekilmiş merkezler kalibrasyon olarak kullanılır.
+    /// Sıcak ev ışığı (kırmızı kanal güçlü, mavi zayıf) sabit ton eşiklerini yanıltır; kalibrasyon bunu düzeltmeli
+    /// ve normal sahnelerde de sabit eşiklerden kötü olmamalı.
+    /// </summary>
+    [Theory]
+    [InlineData("sıcak ışık", 1.3, 1.0, 0.65)]
+    [InlineData("soğuk ışık", 0.85, 1.0, 1.3)]
+    [InlineData("nötr", 1.0, 1.0, 1.0)]
+    public void CalibratedLiveGuess_BeatsFixedThresholds_UnderColorCast(string label, double r, double g, double b)
+    {
+        int basicCorrect = 0, calibratedCorrect = 0, total = 0;
+        for (int n = 0; n < 8; n++)
+        {
+            var truth = MoveTests.ScrambledCube(700 + n);
+            var rng = new Random(1700 + n);
+            var known = new Dictionary<CubeColor, LabColor>();
+            foreach (var step in ScanSession.Steps)
+            {
+                var scene = SyntheticScene.Random(rng) with { WhiteBalance = (r, g, b) };
+                var reading = AnalyzeScene(truth, step.Face, scene);
+                for (int k = 0; k < 9; k++, total++)
+                {
+                    CubeColor expected = truth[(int)step.Face * 9 + k];
+                    if (ScanColorClassifier.GuessLive(reading.Colors[k]) == expected) basicCorrect++;
+                    if (ScanColorClassifier.GuessCalibrated(reading.Colors[k], known) == expected) calibratedCorrect++;
+                }
+                known[CubeState.StandardCenterColor(step.Face)] = reading.Colors[4];
+            }
+        }
+        output.WriteLine($"{label}: sabit eşik {basicCorrect}/{total}, kalibre {calibratedCorrect}/{total}");
+        Assert.True(calibratedCorrect >= basicCorrect, $"{calibratedCorrect} < {basicCorrect}");
+    }
+
     [Fact]
     public void EndToEnd_SixRealisticScenes_RecoverWholeCube()
     {
@@ -88,6 +122,61 @@ public class VisionTests(ITestOutputHelper output)
         output.WriteLine($"Tamamen doğru küp: {recovered}/{cubes}, işaretlenmeden yanlış kalan kare: {wrongUnflagged}");
         Assert.True(recovered >= cubes - 1, $"{recovered}/{cubes}");
         Assert.True(wrongUnflagged <= 1, $"{wrongUnflagged} yanlış kare 'belirsiz' işaretlenmedi");
+    }
+
+    /// <summary>
+    /// Gerçekçi çıkartmasız küp: parçalar arası çizgi yalnızca biraz koyu (siyah değil) ve görüntü sütlü
+    /// (arkadan ışık / kirli mercek). Kullanıcının kamerasında yüz hiç bulunamıyordu.
+    /// </summary>
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(0.3)]
+    [InlineData(0.45)]
+    public void Detector_WorksOnRealisticStickerless_WithHaze(double haze)
+    {
+        var rng = new Random(61);
+        int detected = 0, correct = 0, captured = 0;
+        const int total = 30;
+        for (int i = 0; i < total; i++)
+        {
+            var cube = MoveTests.ScrambledCube(900 + i);
+            var face = (Face)(i % 6);
+            var scene = SyntheticScene.Random(rng) with { Stickerless = true, FaintSeams = true, Haze = haze };
+            var reading = AnalyzeScene(cube, face, scene);
+            if (!reading.FromDetection) continue;
+            detected++;
+            if (reading.Guesses.All(g => g != CubeColor.None)) captured++;
+            for (int k = 0; k < 9; k++)
+                if (reading.Guesses[k] == cube[(int)face * 9 + k]) correct++;
+        }
+        output.WriteLine($"Çıkartmasız, sis {haze}: algılanan {detected}/{total}, doğru renk {correct}/{detected * 9}");
+        Assert.True(detected >= total * 0.8, $"algılanan {detected}/{total}");
+        Assert.True(correct >= detected * 9 * 0.9, $"doğru renk {correct}/{detected * 9}");
+    }
+
+    /// <summary>
+    /// Kesin sınıflandırma ton eşiklerine değil, çekilen merkezlere dayanır; güçlü renk kaymasında da
+    /// (canlı tahmin beyazı turuncu sansa bile) küp doğru çıkmalı.
+    /// </summary>
+    [Theory]
+    [InlineData(1.3, 1.0, 0.65)]
+    [InlineData(0.85, 1.0, 1.3)]
+    public void EndToEnd_StrongColorCast_StillRecoversCube(double r, double g, double b)
+    {
+        int recovered = 0;
+        const int cubes = 8;
+        for (int n = 0; n < cubes; n++)
+        {
+            var truth = MoveTests.ScrambledCube(800 + n);
+            var rng = new Random(1800 + n);
+            var session = new ScanSession();
+            for (int step = 0; step < 6; step++)
+                session.Capture(step, AnalyzeScene(truth, ScanSession.Steps[step].Face,
+                    SyntheticScene.Random(rng) with { WhiteBalance = (r, g, b) }).Colors);
+            if (session.Classify().Cube.Equals(truth)) recovered++;
+        }
+        output.WriteLine($"Renk kayması ({r}, {g}, {b}): tamamen doğru küp {recovered}/{cubes}");
+        Assert.True(recovered >= cubes - 1, $"{recovered}/{cubes}");
     }
 
     [Fact]
@@ -254,16 +343,30 @@ public class StabilityTrackerTests
     }
 
     [Fact]
-    public void BadQualityOrIncomplete_Resets()
+    public void SingleBadFrame_IsSkipped_NotReset()
     {
-        var tracker = new StabilityTracker(requiredFrames: 2);
+        // Otomatik odağın bir karelik bulanıklığı veya bir karelik algılama kaçırması ilerlemeyi silmemeli.
+        var tracker = new StabilityTracker(requiredFrames: 3, maxBadFrames: 2);
+        tracker.Update(Face(30), true, true);
+        tracker.Update(Face(30), true, true);
+        tracker.Update(Face(30), qualityOk: false, complete: true);
+        tracker.Update(Face(30), true, complete: false);
+        Assert.Equal(2, tracker.StableFrames);
+        tracker.Update(Face(30), true, true);
+        Assert.True(tracker.IsStable);
+    }
+
+    [Fact]
+    public void SustainedBadQualityOrIncomplete_Resets()
+    {
+        var tracker = new StabilityTracker(requiredFrames: 2, maxBadFrames: 2);
         tracker.Update(Face(30), true, true);
         tracker.Update(Face(30), true, true);
         Assert.True(tracker.IsStable);
-        tracker.Update(Face(30), qualityOk: false, complete: true);
+        for (int i = 0; i < 3; i++) tracker.Update(Face(30), qualityOk: false, complete: true);
         Assert.False(tracker.IsStable);
         tracker.Update(Face(30), true, true);
-        tracker.Update(Face(30), true, complete: false);
+        for (int i = 0; i < 3; i++) tracker.Update(Face(30), true, complete: false);
         Assert.Equal(0, tracker.StableFrames);
     }
 

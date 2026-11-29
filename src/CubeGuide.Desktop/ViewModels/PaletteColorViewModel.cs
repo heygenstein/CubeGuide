@@ -6,10 +6,16 @@ using CubeGuide.Desktop.Rendering;
 namespace CubeGuide.Desktop.ViewModels;
 
 /// <summary>Renk paletindeki bir seçenek.</summary>
-public partial class PaletteColorViewModel(CubeColor color) : ObservableObject
+public partial class PaletteColorViewModel : ObservableObject
 {
-    public CubeColor Color { get; } = color;
-    public string Name { get; } = CubeColorInfo.TurkishName(color);
+    public PaletteColorViewModel(CubeColor color)
+    {
+        Color = color;
+        CubeColorPalette.Changed += () => OnPropertyChanged(nameof(Fill)); // palet de küpün tonlarını gösterir
+    }
+
+    public CubeColor Color { get; }
+    public string Name => CubeColorInfo.TurkishName(Color);
     public Brush Fill => CubeColorPalette.GetBrush(Color);
 
     [ObservableProperty]

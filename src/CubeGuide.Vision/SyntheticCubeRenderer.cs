@@ -19,6 +19,10 @@ public sealed record SyntheticScene
     public (double X, double Y, double Radius)? Glare { get; init; } // yüz koordinatında (0..1) parlama lekesi
     public bool Clutter { get; init; } = true;             // arka planda kutu/şerit gibi nesneler
     public bool Stickerless { get; init; }                 // siyah boşluksuz (çıkartmasız) küp
+    /// <summary>Çıkartmasız küpte parçalar arası çizgi siyah değil, yalnızca biraz koyu (gerçek plastik gibi).</summary>
+    public bool FaintSeams { get; init; }
+    /// <summary>Sütlü perde (0..0.6): arkadan ışık / kirli mercek; renkler solar, kontrast düşer.</summary>
+    public double Haze { get; init; }
     public int Seed { get; init; } = 1;
 
     /// <summary>Rastgele ama gerçekçi bir sahne (testler ve demo için).</summary>
@@ -64,9 +68,10 @@ public static class SyntheticCubeRenderer
 
         // 1) Düz yüz görüntüsü (600×600): siyah gövde + yuvarlak köşeli çıkartmalar.
         const int flat = 600;
-        using var faceImage = new Mat(flat, flat, MatType.CV_8UC3, new Scalar(20, 20, 22));
+        Scalar body = scene.FaintSeams ? new Scalar(105, 105, 110) : new Scalar(20, 20, 22);
+        using var faceImage = new Mat(flat, flat, MatType.CV_8UC3, body);
         int cell = flat / 3;
-        int gap = scene.Stickerless ? 3 : cell / 9;
+        int gap = scene.Stickerless ? (scene.FaintSeams ? 2 : 3) : cell / 9;
         for (int r = 0; r < 3; r++)
         {
             for (int c = 0; c < 3; c++)
@@ -150,6 +155,13 @@ public static class SyntheticCubeRenderer
         Cv2.Merge(channels, asFloat);
         foreach (var channel in channels) channel.Dispose();
         asFloat.ConvertTo(frame, MatType.CV_8UC3); // 255'te doyar (gerçek kamera gibi)
+
+        // Sütlü perde: her piksel açık griye doğru karıştırılır (renk doygunluğu ve kontrast düşer).
+        if (scene.Haze > 0)
+        {
+            using var veil = new Mat(frame.Size(), frame.Type(), Scalar.All(215));
+            Cv2.AddWeighted(frame, 1 - scene.Haze, veil, scene.Haze, 0, frame);
+        }
 
         // 6) Bulanıklık ve gürültü.
         if (scene.BlurSigma > 0) Cv2.GaussianBlur(frame, frame, new Size(0, 0), scene.BlurSigma);

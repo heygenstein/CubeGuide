@@ -29,30 +29,58 @@ public sealed class CubeRenderer3D : IMoveAnimator
 
     public ModelVisual3D Visual { get; }
 
+    /// <summary>
+    /// Her parçanın İKİ katmanı vardır: opak kısımlar (<see cref="cubies"/>: renkli çıkartmalar, siyah gövde) ve
+    /// saydam kısımlar (<see cref="glassParts"/>: cam gövde, boş çıkartmalar, canlı önizleme). Sahnede önce TÜM opak
+    /// katmanlar, sonra TÜM saydam katmanlar çizilir. Neden? WPF saydam yüzeyleri derinliğe göre sıralamaz; önce
+    /// çizilen saydam bir yüzey, arkasında sonradan çizilecek her şeyi gizler (arka yüzdeki çıkartmalar kaybolurdu).
+    /// Bir parçanın iki katmanı hamle animasyonunda aynı dönüşümü alır.
+    /// </summary>
+    private readonly Dictionary<IntVector3, Model3DGroup> glassParts = new();
+    private readonly Dictionary<IntVector3, GeometryModel3D> bodies = new();
+    private readonly Material solidBody;
+    private readonly Material glassBody;
+
     public CubeRenderer3D()
     {
         var bodyMaterial = new MaterialGroup();
         bodyMaterial.Children.Add(new DiffuseMaterial(new SolidColorBrush(Color.FromRgb(0x0E, 0x10, 0x16))));
         bodyMaterial.Children.Add(new SpecularMaterial(new SolidColorBrush(Color.FromArgb(70, 160, 170, 255)), 25));
         bodyMaterial.Freeze();
+        solidBody = bodyMaterial;
+
+        // Cam gövde: çok hafif soğuk bir renk + parlak yansıma. Arkasındaki zemin ve parçalar görünür.
+        var glass = new MaterialGroup();
+        glass.Children.Add(new DiffuseMaterial(new SolidColorBrush(Color.FromArgb(34, 0xB8, 0xC6, 0xD6))));
+        glass.Children.Add(new SpecularMaterial(new SolidColorBrush(Color.FromArgb(110, 255, 255, 255)), 50));
+        glass.Freeze();
+        glassBody = glass;
+
         MeshGeometry3D bodyMesh = CreateBoxMesh(CubieHalfSize);
 
-        var root = new Model3DGroup();
+        var opaqueLayer = new Model3DGroup();
+        var glassLayer = new Model3DGroup();
         for (int x = -1; x <= 1; x++)
         for (int y = -1; y <= 1; y++)
         for (int z = -1; z <= 1; z++)
         {
             if (x == 0 && y == 0 && z == 0) continue; // iç parça görünmez
             var position = new IntVector3(x, y, z);
-            var body = new GeometryModel3D(bodyMesh, bodyMaterial)
+            // Başlangıçta küp boştur (tüm kareler renksiz): cam gövde, saydam katmanda.
+            var body = new GeometryModel3D(bodyMesh, glassBody)
             {
                 Transform = new TranslateTransform3D(x, y, z),
             };
-            var group = new Model3DGroup();
-            group.Children.Add(body);
-            cubies[position] = group;
-            root.Children.Add(group);
+            bodies[position] = body;
+            cubies[position] = new Model3DGroup();
+            glassParts[position] = new Model3DGroup();
+            glassParts[position].Children.Add(body);
+            opaqueLayer.Children.Add(cubies[position]);
+            glassLayer.Children.Add(glassParts[position]);
         }
+        var root = new Model3DGroup();
+        root.Children.Add(opaqueLayer); // önce opak
+        root.Children.Add(glassLayer);  // sonra saydam
 
         // Her kare, Core'daki geometriye göre kendi parçasının dış yüzüne yerleştirilir.
         for (int i = 0; i < FaceletGeometry.FaceletCount; i++)
@@ -66,7 +94,7 @@ public sealed class CubeRenderer3D : IMoveAnimator
             var sticker = new GeometryModel3D(CreateRoundedStickerMesh(center, ToVector(normal), StickerHalfSize, cornerRadius: 0.11),
                                               CubeColorPalette.GetMaterial(CubeColor.None));
             stickers[i] = sticker;
-            cubies[position].Children.Add(sticker);
+            glassParts[position].Children.Add(sticker); // boş çıkartma yarı saydamdır
         }
 
         // Sahne dönüşümü (yalnızca açılış animasyonu için). Küpün mantıksal yönünü ETKİLEMEZ:
@@ -271,17 +299,50 @@ public sealed class CubeRenderer3D : IMoveAnimator
     /// Durumu çizer. <paramref name="previewFacelets"/> içindeki kareler "canlı önizleme" olarak yarı saydam
     /// çizilir (kamera tarama ekranında: okunan ama henüz kaydedilmemiş renkler).
     /// </summary>
-    public void ShowState(CubeState state, IReadOnlySet<int>? previewFacelets)
+    public void ShowState(CubeState state, IReadOnlySet<int>? previewFacelets) => ShowState(state, previewFacelets, measured: null);
+
+    /// <param name="measured">Verilen kareler renk ADI yerine kamerada ölçülen renkle çizilir (tarama ekranı).</param>
+    public void ShowState(CubeState state, IReadOnlySet<int>? previewFacelets, IReadOnlyDictionary<int, Color>? measured)
     {
-        foreach (var group in cubies.Values)
-            group.Transform = Transform3D.Identity;
+        foreach (var position in cubies.Keys)
+        {
+            cubies[position].Transform = Transform3D.Identity;
+            glassParts[position].Transform = Transform3D.Identity;
+        }
+
+        bool complete = true;
         for (int i = 0; i < stickers.Length; i++)
         {
-            Material material = previewFacelets is not null && previewFacelets.Contains(i)
-                ? CubeColorPalette.GetPreviewMaterial(state[i])
-                : CubeColorPalette.GetMaterial(state[i]);
+            bool preview = previewFacelets is not null && previewFacelets.Contains(i);
+            bool hasMeasured = measured is not null && measured.TryGetValue(i, out _);
+            bool empty = !hasMeasured && state[i] == CubeColor.None;
+            if (empty) complete = false;
+            Material material = hasMeasured
+                ? CubeColorPalette.GetMeasuredMaterial(measured![i], preview)
+                : preview ? CubeColorPalette.GetPreviewMaterial(state[i]) : CubeColorPalette.GetMaterial(state[i]);
             if (!ReferenceEquals(stickers[i].Material, material)) stickers[i].Material = material; // değişmeyeni yeniden atama
+            // Boş ve önizleme çıkartmaları yarı saydamdır → saydam katman; renkli çıkartmalar → opak katman.
+            Place(stickers[i], FaceletGeometry.PositionOf(i), transparent: empty || preview);
         }
+
+        // Küp TAMAMLANANA kadar (bir kare bile boşsa) gövdeler camdır: boş küp saydam görünür, girilen/taranan
+        // renkler cam küpün üzerinde durur. Tamamlanınca gerçek bir küp gibi siyah gövdeye geçer.
+        foreach (var (position, body) in bodies)
+        {
+            Material material = complete ? solidBody : glassBody;
+            if (!ReferenceEquals(body.Material, material)) body.Material = material;
+            Place(body, position, transparent: !complete);
+        }
+    }
+
+    /// <summary>Modeli parçanın opak ya da saydam katmanına taşır (zaten oradaysa bir şey yapmaz).</summary>
+    private void Place(GeometryModel3D model, IntVector3 position, bool transparent)
+    {
+        Model3DGroup target = transparent ? glassParts[position] : cubies[position];
+        Model3DGroup other = transparent ? cubies[position] : glassParts[position];
+        if (target.Children.Contains(model)) return;
+        other.Children.Remove(model);
+        target.Children.Add(model);
     }
 
     public Task AnimateMoveAsync(Move move, TimeSpan duration)
@@ -297,7 +358,10 @@ public sealed class CubeRenderer3D : IMoveAnimator
 
         foreach (var (position, group) in cubies)
             if (FaceletGeometry.IsInLayer(position, move.Face))
+            {
                 group.Transform = layerTransform;
+                glassParts[position].Transform = layerTransform; // saydam katman da birlikte döner
+            }
 
         var completion = new TaskCompletionSource();
         // Yumuşak hızlanıp yavaşlama. Bilerek "geri tepme" (BackEase) kullanılmadı: başlangıçta katmanı bir an

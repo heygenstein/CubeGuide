@@ -18,6 +18,11 @@
     <Using Include="Xunit" />
   </ItemGroup>
 
+  <!-- Gerçek kamera görüntüleri (kullanıcının çıkartmasız pastel küpü; küp dışı pikselleştirildi) -->
+  <ItemGroup>
+    <None Include="RealCube\*.png" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\..\src\CubeGuide.Core\CubeGuide.Core.csproj" />
     <ProjectReference Include="..\..\src\CubeGuide.Solver\CubeGuide.Solver.csproj" />

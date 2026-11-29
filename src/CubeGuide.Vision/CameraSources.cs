@@ -18,6 +18,19 @@ public interface ICameraSource : IDisposable
     void Stop();
 
     string? Error { get; }
+
+    /// <summary>Kameradan şimdiye dek gelen kare sayısı (donma tanısı: sayı artmıyorsa kamera kare vermiyor).</summary>
+    long FrameCount => 0;
+
+    /// <summary>
+    /// Pozlamayı adım adım değiştirmeyi ister (−1: bir kademe karanlık, +1: bir kademe aydınlık). Desteklemeyen
+    /// kaynak bunu yok sayar. Kamera, pozlamayı karanlık odaya göre ayarlayınca ekran ışığındaki küp aşırı parlak
+    /// çıkar ve açık renkler beyaza yaklaşır; küpe göre pozlamak renkleri geri getirir.
+    /// </summary>
+    void RequestExposureStep(int steps) { }
+
+    /// <summary>Pozlama denetimi kullanılamıyorsa (kamera desteklemiyor) kısa açıklama; yoksa null.</summary>
+    string? ExposureUnavailableReason => null;
 }
 
 /// <summary>
@@ -32,6 +45,22 @@ public sealed class WebcamSource(int cameraIndex = 0) : ICameraSource
     private Task? readLoop;
 
     public string? Error { get; private set; }
+
+    private long frameCount;
+    public long FrameCount => Interlocked.Read(ref frameCount);
+
+    /// <summary>
+    /// Media Foundation'ın "donanım dönüşümleri" bazı Windows kameralarında açılışı 5-30 sn geciktirir.
+    /// OpenCV bu ayarı ortam değişkeninden, video modülü İLK kullanıldığında okur; bu yüzden herhangi bir
+    /// kamera açılmadan önce (uygulama başlarken) çağrılmalıdır. Birden çok çağrı zararsızdır.
+    /// </summary>
+    public static void ConfigureBackends()
+    {
+        Environment.SetEnvironmentVariable("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0");
+    }
+
+    /// <summary>Son açılışın süre ve arka uç bilgisi (tanı için kayıt dosyasına da yazılır).</summary>
+    public string? LastOpenReport { get; private set; }
 
     public async Task<bool> StartAsync()
     {
@@ -53,30 +82,150 @@ public sealed class WebcamSource(int cameraIndex = 0) : ICameraSource
         return true;
     }
 
-    /// <summary>Windows'ta önce Media Foundation, olmazsa DirectShow denenir; ilk kare gelene kadar beklenir.</summary>
+    /// <summary>
+    /// Kamerayı açar; ilk kare gelene kadar bekler.
+    ///
+    /// Hız için:
+    ///  - Önce DirectShow denenir: Windows'ta genellikle en hızlı açılan arka uçtur. Olmazsa Media Foundation.
+    ///  - Çözünürlük açılış SIRASINDA istenir. Açtıktan sonra değiştirmek sürücüyü baştan yapılandırır (saniyeler sürer).
+    ///  - DirectShow'da MJPG istenir: sıkıştırılmamış (YUY2) 1280×720 birçok kamerada yalnızca 5-10 kare/sn verir
+    ///    (takılan görüntü + uzun pozlama yüzünden hareket bulanıklığı). MJPG ile 30 kare/sn alınır.
+    /// Her denemenin süresi <see cref="LastOpenReport"/>'a ve tanı kaydına yazılır.
+    /// </summary>
     private VideoCapture? OpenCamera()
     {
-        foreach (var api in new[] { VideoCaptureAPIs.MSMF, VideoCaptureAPIs.DSHOW, VideoCaptureAPIs.ANY })
+        var report = new List<string>();
+        var total = System.Diagnostics.Stopwatch.StartNew();
+        foreach (var api in new[] { VideoCaptureAPIs.DSHOW, VideoCaptureAPIs.MSMF })
         {
-            var capture = new VideoCapture(cameraIndex, api);
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            VideoCapture capture;
+            try
+            {
+                int[] parameters =
+                [
+                    (int)VideoCaptureProperties.FrameWidth, 1280,
+                    (int)VideoCaptureProperties.FrameHeight, 720,
+                ];
+                capture = new VideoCapture(cameraIndex, api, parameters);
+            }
+            catch (OpenCVException ex)
+            {
+                report.Add($"{api}: hata ({ex.Message}) {watch.ElapsedMilliseconds} ms");
+                continue;
+            }
             if (!capture.IsOpened())
             {
+                report.Add($"{api}: açılmadı {watch.ElapsedMilliseconds} ms");
                 capture.Dispose();
                 continue;
             }
-            capture.Set(VideoCaptureProperties.FrameWidth, 1280);
-            capture.Set(VideoCaptureProperties.FrameHeight, 720);
-
-            // Bazı sürücüler açılır ama kare vermez; birkaç deneme yap.
-            using var probe = new Mat();
-            for (int i = 0; i < 15; i++)
+            if (api == VideoCaptureAPIs.DSHOW)
             {
-                if (capture.Read(probe) && !probe.Empty()) return capture;
-                Thread.Sleep(60);
+                // Desteklemeyen kamera bunu yok sayar; zararı yok.
+                capture.Set(VideoCaptureProperties.FourCC, VideoWriter.FourCC('M', 'J', 'P', 'G'));
             }
+            long openMs = watch.ElapsedMilliseconds;
+            openedApi = api;
+
+            // Bazı sürücüler açılır ama kare vermez; kısa bir süre dene.
+            using var probe = new Mat();
+            for (int i = 0; i < 20; i++)
+            {
+                if (capture.Read(probe) && !probe.Empty())
+                {
+                    report.Add($"{api}: açıldı {openMs} ms, ilk kare {watch.ElapsedMilliseconds} ms, " +
+                               $"{probe.Width}×{probe.Height}, {capture.Fps:0} fps, toplam {total.ElapsedMilliseconds} ms");
+                    WriteReport(report);
+                    return capture;
+                }
+                Thread.Sleep(50);
+            }
+            report.Add($"{api}: açıldı ama kare gelmedi {watch.ElapsedMilliseconds} ms");
             capture.Dispose();
         }
+        WriteReport(report);
         return null;
+    }
+
+    private void WriteReport(List<string> lines)
+    {
+        LastOpenReport = string.Join("; ", lines);
+        try
+        {
+            string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CubeGuide");
+            Directory.CreateDirectory(folder);
+            File.AppendAllText(Path.Combine(folder, "camera.log"),
+                $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} kamera {cameraIndex}: {LastOpenReport}{Environment.NewLine}");
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    // ------------------------------------------------------------------ pozlama denetimi
+
+    private VideoCaptureAPIs openedApi;
+    private int pendingExposureSteps;
+    private double? originalExposure;
+    private bool exposureChanged;
+
+    public string? ExposureUnavailableReason { get; private set; }
+
+    /// <summary>İstek kaydedilir; kamera ayarı okuma döngüsünde, iki kare arasında yapılır (aynı anda erişim olmasın).</summary>
+    public void RequestExposureStep(int steps) => Interlocked.Add(ref pendingExposureSteps, steps);
+
+    /// <summary>
+    /// DirectShow'da pozlama, 2 tabanında logaritmik saniyedir (−6 ≈ 1/64 sn): bir kademe = ışık yarıya iner.
+    /// Değer elle verilince kamera otomatik pozlamadan çıkar. Kural: başlangıçtaki değerden ASLA daha parlak
+    /// yapılmaz (en fazla kameranın kendi ayarına geri dönülür). Her değişiklik camera.log'a yazılır.
+    /// </summary>
+    private void ApplyExposure(VideoCapture capture, int steps)
+    {
+        if (ExposureUnavailableReason is not null) return;
+        if (openedApi != VideoCaptureAPIs.DSHOW)
+        {
+            ExposureUnavailableReason = $"pozlama denetimi yalnızca DirectShow'da (açılan: {openedApi})";
+            Log(ExposureUnavailableReason);
+            return;
+        }
+        double current = capture.Get(VideoCaptureProperties.Exposure);
+        originalExposure ??= current;
+        double target = Math.Clamp(current + steps, -13, originalExposure.Value);
+        if (target == current) return;
+
+        var timing = System.Diagnostics.Stopwatch.StartNew();
+        bool accepted = capture.Set(VideoCaptureProperties.Exposure, target);
+        double after = capture.Get(VideoCaptureProperties.Exposure);
+        Log($"pozlama {current:0.#} → {target:0.#} istendi; kabul={accepted}, okunan={after:0.#}, {timing.ElapsedMilliseconds} ms");
+        if (!accepted || Math.Abs(after - current) < 0.01)
+        {
+            ExposureUnavailableReason = "kamera pozlama ayarını kabul etmiyor";
+            Log(ExposureUnavailableReason);
+            return;
+        }
+        exposureChanged = true;
+    }
+
+    /// <summary>Kapanırken kameranın kendi otomatik pozlaması geri verilir (ayar sürücüde kalıcı olabilir).</summary>
+    private void RestoreExposure(VideoCapture capture)
+    {
+        if (!exposureChanged) return;
+        if (originalExposure is { } original) capture.Set(VideoCaptureProperties.Exposure, original);
+        bool auto = capture.Set(VideoCaptureProperties.AutoExposure, 1);
+        Log($"otomatik pozlama geri verildi: {auto} (ilk değer {originalExposure:0.#})");
+        exposureChanged = false;
+    }
+
+    private void Log(string text)
+    {
+        try
+        {
+            string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CubeGuide");
+            Directory.CreateDirectory(folder);
+            File.AppendAllText(Path.Combine(folder, "camera.log"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} kamera {cameraIndex}: {text}{Environment.NewLine}");
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     private void ReadLoop(VideoCapture capture, CancellationToken token)
@@ -84,8 +233,25 @@ public sealed class WebcamSource(int cameraIndex = 0) : ICameraSource
         int failures = 0;
         using (capture)
         {
+            try
+            {
+                ReadFrames(capture, token, ref failures);
+            }
+            finally
+            {
+                RestoreExposure(capture);
+            }
+        }
+    }
+
+    private void ReadFrames(VideoCapture capture, CancellationToken token, ref int failures)
+    {
+        {
             while (!token.IsCancellationRequested)
             {
+                int steps = Interlocked.Exchange(ref pendingExposureSteps, 0);
+                if (steps != 0) ApplyExposure(capture, steps);
+
                 var frame = new Mat();
                 if (!capture.Read(frame) || frame.Empty())
                 {
@@ -104,6 +270,7 @@ public sealed class WebcamSource(int cameraIndex = 0) : ICameraSource
                     latestFrame?.Dispose();
                     latestFrame = frame;
                 }
+                Interlocked.Increment(ref frameCount);
             }
         }
     }

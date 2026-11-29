@@ -70,15 +70,36 @@ public static class StickerDetector
 
     internal static List<Candidate> FindSquareCandidates(Mat bgr)
     {
+        using Mat edges = EdgeMap(bgr);
+        using var regions = new Mat();
+        Cv2.BitwiseNot(edges, regions);
+        Cv2.FindContours(regions, out Point[][] contours, out _, RetrievalModes.List, ContourApproximationModes.ApproxSimple);
+        return FilterSquares(contours, bgr.Height);
+    }
+
+    /// <summary>Çıkartmaları birbirinden ayıran çizgiler (beyaz = sınır). Tanı için de kullanılır.</summary>
+    internal static Mat EdgeMap(Mat bgr)
+    {
         using var gray = new Mat();
         Cv2.CvtColor(bgr, gray, ColorConversionCodes.BGR2GRAY);
         // Hafif yumuşatma: gürültüyü azaltır ama küçük küpte birkaç piksellik boşlukları silmez.
         Cv2.GaussianBlur(gray, gray, new Size(3, 3), 0);
 
-        // Eşikler görüntünün kendi parlaklığına göre (karanlık ve aydınlık ortamda da çalışsın).
+        // Eşikler görüntünün parlaklığına göre (karanlık ve aydınlık ortamda da çalışsın)...
         double median = Median(gray);
-        using var edges = new Mat();
-        Cv2.Canny(gray, edges, Math.Max(10, 0.45 * median), Math.Max(30, 1.1 * median));
+        double high = Math.Max(30, 1.1 * median), low = Math.Max(10, 0.45 * median);
+        // ...ama görüntüdeki GERÇEK kenarların gücünü aşamaz. Parlak, açık renkli bir küp görüntünün çoğunu
+        // kaplayınca ortalama parlaklık ≈ 220 olur ve eşik ≈ 240'a çıkar; çıkartmasız küpün soluk parça çizgileri
+        // (gerçek karelerde ölçüldü) bunun çok altında kalır ve yüz bulunamaz. Bu yüzden eşik, eğim büyüklüğünün
+        // %90'lık diliminden yüksek olamaz. Yalnızca AŞAĞI çekilir: klasik küplerde davranış değişmez.
+        double strongEdges = GradientPercentile(gray, 0.90);
+        if (strongEdges < high)
+        {
+            high = Math.Max(30, strongEdges);
+            low = Math.Max(10, high * 0.4);
+        }
+        var edges = new Mat();
+        Cv2.Canny(gray, edges, low, high);
         using var kernel = Cv2.GetStructuringElement(MorphShapes.Rect, new Size(3, 3));
         Cv2.Dilate(edges, edges, kernel, iterations: 1);
 
@@ -92,12 +113,12 @@ public static class StickerDetector
         using var dark = new Mat();
         Cv2.Threshold(gray, dark, Math.Max(25, 0.35 * median), 255, ThresholdTypes.BinaryInv);
         Cv2.BitwiseOr(edges, dark, edges);
+        return edges;
+    }
 
-        using var regions = new Mat();
-        Cv2.BitwiseNot(edges, regions);
-        Cv2.FindContours(regions, out Point[][] contours, out _, RetrievalModes.List, ContourApproximationModes.ApproxSimple);
-
-        double minSide = bgr.Height * 0.035, maxSide = bgr.Height * 0.30;
+    private static List<Candidate> FilterSquares(Point[][] contours, int height)
+    {
+        double minSide = height * 0.035, maxSide = height * 0.30;
         var result = new List<Candidate>();
         foreach (var contour in contours)
         {
@@ -278,6 +299,33 @@ public static class StickerDetector
     }
 
     private static float Distance(Point2f a, Point2f b) => (float)Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y));
+
+    /// <summary>
+    /// Eğim büyüklüğünün (Canny'nin kullandığı |gx|+|gy|, Sobel 3×3) verilen dilimi. Görüntüdeki kenarların
+    /// gerçekte ne kadar güçlü olduğunu söyler.
+    /// </summary>
+    private static double GradientPercentile(Mat gray, double fraction)
+    {
+        using var gx = new Mat();
+        using var gy = new Mat();
+        Cv2.Sobel(gray, gx, MatType.CV_16S, 1, 0);
+        Cv2.Sobel(gray, gy, MatType.CV_16S, 0, 1);
+        using var ax = new Mat();
+        using var ay = new Mat();
+        Cv2.ConvertScaleAbs(gx, ax, 0.25); // 0..1020 → 0..255 (çözünürlük için 4'e bölünür)
+        Cv2.ConvertScaleAbs(gy, ay, 0.25);
+        using var sum = new Mat();
+        Cv2.Add(ax, ay, sum); // 255'te doyar; yeterli (yalnızca dilim aranıyor)
+        using var hist = new Mat();
+        Cv2.CalcHist([sum], [0], null, hist, 1, [256], [new Rangef(0, 256)]);
+        double total = sum.Rows * sum.Cols, count = 0;
+        for (int i = 0; i < 256; i++)
+        {
+            count += hist.At<float>(i);
+            if (count >= total * fraction) return i * 4; // asıl ölçeğe dön
+        }
+        return 1020;
+    }
 
     private static double Median(Mat gray)
     {

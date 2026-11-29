@@ -52,8 +52,33 @@ public partial class ScanStepViewModel(int index, ScanStep step) : ObservableObj
 public partial class ScanViewModel : ObservableObject, IDisposable
 {
     private readonly ScanSession session = new();
-    private readonly StabilityTracker tracker = new(requiredFrames: 10);
+    private readonly StabilityTracker tracker = new(requiredFrames: 8);
+
+    /// <summary>Algılama bir an kaçırırsa son bulunan yer bu kadar süre kullanılmaya devam eder.</summary>
+    private static readonly TimeSpan DetectionHold = TimeSpan.FromMilliseconds(700);
+    private DetectedFace? lastDetection;
+    private DateTime lastDetectionAt;
+
+    /// <summary>
+    /// Çekilmiş yüzlerin merkezleri: her rengin BU ışıkta ve BU kamerada nasıl göründüğü. Canlı renk tahmini
+    /// bunlarla kalibre edilir (bkz. <see cref="ScanColorClassifier.GuessCalibrated"/>).
+    /// </summary>
+    private Dictionary<CubeColor, LabColor> KnownCenters()
+    {
+        var known = new Dictionary<CubeColor, LabColor>();
+        for (int step = 0; step < ScanSession.Steps.Count; step++)
+            if (session.GetCapture(step) is { } captured)
+                known[CubeState.StandardCenterColor(ScanSession.Steps[step].Face)] = captured[4];
+        return known;
+    }
+
+    private CubeColor[] Guess(IReadOnlyList<LabColor> colors)
+    {
+        var known = KnownCenters();
+        return colors.Select(c => ScanColorClassifier.GuessCalibrated(c, known)).ToArray();
+    }
     private readonly DispatcherTimer timer;
+    private readonly Diagnostics.ScanDiagnostics diagnostics = new();
     private ICameraSource? source;
     private FaceReading? lastReading;
     private WriteableBitmap? preview;
@@ -149,6 +174,8 @@ public partial class ScanViewModel : ObservableObject, IDisposable
     {
         source?.Dispose();
         source = cameraSource;
+        exposureOffset = 0; // yeni kamera kendi otomatik pozlamasıyla başlar
+        washedSince = DateTime.MaxValue;
         CameraError = "";
         HasCameraError = false;
         IsStarting = true;
@@ -163,6 +190,81 @@ public partial class ScanViewModel : ObservableObject, IDisposable
             return;
         }
         timer.Start();
+    }
+
+    /// <summary>Ham kamera karesini (işaretsiz, aynasız) PNG olarak kaydeder: gerçek görüntülerle ayar yapmak için.</summary>
+    [RelayCommand]
+    private void SaveRawFrame()
+    {
+        using Mat? frame = source?.TryGetLatestFrame();
+        if (frame is null || frame.Empty())
+        {
+            QualityMessage = "Kaydedilecek kamera görüntüsü yok.";
+            return;
+        }
+        try
+        {
+            string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CubeGuide", "frames");
+            Directory.CreateDirectory(folder);
+            string file = Path.Combine(folder, $"frame-{DateTime.Now:yyyyMMdd-HHmmss-fff}.png");
+            using Mat bgr = FaceSampler.EnsureBgr(frame);
+            File.WriteAllBytes(file, bgr.ImEncode(".png"));
+            ShowNotice($"Kare kaydedildi: {file}");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ShowNotice($"Kare kaydedilemedi: {ex.Message}");
+        }
+    }
+
+    // ------------------------------------------------------------------ Pozlama (küpe göre ölçüm)
+
+    private int exposureOffset;
+    private DateTime lastExposureChange = DateTime.MinValue;
+    private DateTime washedSince = DateTime.MaxValue;
+
+    /// <summary>
+    /// Kamera pozlamayı TÜM görüntüye göre ayarlar. Karanlık odada ekran ışığıyla aydınlanan küp böylece aşırı
+    /// parlak çıkar ve açık (pastel) renkler beyaza kayar; bu bilgi görüntüde hiç yoktur, sonradan kurtarılamaz
+    /// (kullanıcının gerçek karelerinde ölçüldü). Çözüm: pozlamayı KÜBE göre ayarlamak. Karelerin çoğu beyaza yakınsa
+    /// bir kademe karartılır (saniyede en fazla bir kez); küp sonra çok karanlık kalırsa geri açılır, ama kameranın
+    /// kendi ayarından daha parlak yapılmaz. Kamera desteklemiyorsa yalnızca uyarı verilir.
+    /// </summary>
+    /// <returns>Küp birkaç saniyedir hâlâ aşırı parlaksa true (kullanıcı uyarılır).</returns>
+    private bool ControlExposure(FaceReading reading, int maxDarkening)
+    {
+        DateTime now = DateTime.Now;
+        bool washed = reading.IsWashedOut;
+        if (!washed) washedSince = DateTime.MaxValue;
+        else if (washedSince == DateTime.MaxValue) washedSince = now;
+
+        if (source is not null && now - lastExposureChange > TimeSpan.FromSeconds(1))
+        {
+            if (washed && exposureOffset > -maxDarkening)
+            {
+                source.RequestExposureStep(-1);
+                exposureOffset--;
+                lastExposureChange = now;
+            }
+            else if (exposureOffset < 0 && reading.Colors.Max(c => c.L) < 70)
+            {
+                source.RequestExposureStep(+1);
+                exposureOffset++;
+                lastExposureChange = now;
+            }
+        }
+        return washed && now - washedSince > TimeSpan.FromSeconds(2.5);
+    }
+
+    private string? notice;
+    private DateTime noticeUntil;
+
+    /// <summary>Canlı mesajın her karede üzerine yazılmaması için birkaç saniye gösterilen bildirim.</summary>
+    private void ShowNotice(string text)
+    {
+        notice = text;
+        noticeUntil = DateTime.Now.AddSeconds(4);
+        QualityMessage = text;
     }
 
     [RelayCommand]
@@ -185,24 +287,29 @@ public partial class ScanViewModel : ObservableObject, IDisposable
     /// <summary>
     /// Tarama sırasında 3D küpün güncel görünümü: (küp, önizleme kareleri). Önizleme kareleri yarı saydam çizilir.
     /// </summary>
-    public event Action<CubeState, IReadOnlySet<int>>? PreviewCubeChanged;
+    public event Action<CubeState, IReadOnlySet<int>, IReadOnlyDictionary<int, Color>>? PreviewCubeChanged;
 
-    private CubeColor[]? lastPublishedLive;
+    private LabColor[]? lastPublishedLive;
+    private Color[]? lastPublishedShown;
 
     /// <summary>Pencere olaya abone olduktan sonra ilk görünümü ister.</summary>
     public void RefreshPreview() => PublishPreview(lastPublishedLive);
 
     /// <summary>
     /// 3D küpü yeniden oluşturur:
-    ///  - kaydedilmiş yüzler: tam renkli (kaydedilen ölçümlerin renk tahmini),
-    ///  - kameraya dönük yüz: kamerada şu an okunan renkler (yarı saydam önizleme),
+    ///  - kaydedilmiş yüzler: kamerada ÖLÇÜLEN renklerle (tam opak),
+    ///  - kameraya dönük yüz: şu an ölçülen renkler (yarı saydam önizleme),
     ///  - henüz taranmamış yüzler: boş cam; yalnızca beklenen merkez rengi soluk gösterilir (yön ipucu).
-    /// Kesin renkleri tarama bitince ScanColorClassifier belirler; bu yalnızca canlı bir önizlemedir.
+    ///
+    /// Neden renk ADI değil de ölçülen renk? Açık renkli (pastel) küplerde tek bir yüze bakarak renk adı
+    /// güvenle söylenemez (kullanıcının küpünde beyaz bile hafif lila). Kesin adları tarama bitince altı merkezi
+    /// birbiriyle karşılaştırarak ScanColorClassifier verir; önizleme ise kameranın gördüğünü dürüstçe gösterir.
     /// </summary>
-    private void PublishPreview(CubeColor[]? liveGuesses)
+    private void PublishPreview(LabColor[]? live)
     {
         var cube = new CubeState();
         var preview = new HashSet<int>();
+        var measured = new Dictionary<int, Color>();
         for (int step = 0; step < ScanSession.Steps.Count; step++)
         {
             Face face = ScanSession.Steps[step].Face;
@@ -210,13 +317,17 @@ public partial class ScanViewModel : ObservableObject, IDisposable
             if (session.GetCapture(step) is { } captured)
             {
                 for (int i = 0; i < 9; i++)
-                    cube[first + i] = ScanColorClassifier.GuessLive(captured[i]);
+                {
+                    cube[first + i] = CubeColor.White; // yalnızca "dolu" işareti; çizim ölçülen renkle
+                    measured[first + i] = CubeColorPalette.MeasuredColor(captured[i]);
+                }
             }
-            else if (step == CurrentStep && liveGuesses is not null)
+            else if (step == CurrentStep && live is not null)
             {
                 for (int i = 0; i < 9; i++)
                 {
-                    cube[first + i] = liveGuesses[i];
+                    cube[first + i] = CubeColor.White;
+                    measured[first + i] = CubeColorPalette.MeasuredColor(live[i]);
                     preview.Add(first + i);
                 }
             }
@@ -226,8 +337,24 @@ public partial class ScanViewModel : ObservableObject, IDisposable
                 preview.Add(first + 4);
             }
         }
-        lastPublishedLive = liveGuesses;
-        PreviewCubeChanged?.Invoke(cube, preview);
+        lastPublishedLive = live;
+        lastPublishedShown = live?.Select(CubeColorPalette.MeasuredColor).ToArray();
+        double started = diagnostics.Now;
+        PreviewCubeChanged?.Invoke(cube, preview, measured);
+        diagnostics.OnPreview(diagnostics.Now - started);
+    }
+
+    /// <summary>Canlı renkler gözle fark edilir biçimde değişti mi? (Her karede 3D sahneyi yeniden kurmamak için.)</summary>
+    private bool LiveColorsChanged(LabColor[]? live)
+    {
+        if (live is null) return lastPublishedLive is not null;
+        if (lastPublishedShown is null) return true;
+        for (int i = 0; i < 9; i++)
+        {
+            Color a = CubeColorPalette.MeasuredColor(live[i]), b = lastPublishedShown[i];
+            if (Math.Abs(a.R - b.R) + Math.Abs(a.G - b.G) + Math.Abs(a.B - b.B) > 24) return true;
+        }
+        return false;
     }
 
     private bool isAnalyzing;
@@ -240,17 +367,20 @@ public partial class ScanViewModel : ObservableObject, IDisposable
     private async void OnTick()
     {
         if (IsPhotoMode || source is null) return;
+        diagnostics.OnTick(source.FrameCount);
         if (source.Error is { } error)
         {
             CameraError = error;
             HasCameraError = true;
         }
 
+        double started = diagnostics.Now;
         using Mat? frame = source.TryGetLatestFrame();
         if (frame is null || frame.Empty()) return;
         Mat bgr = FaceSampler.EnsureBgr(frame);
         bool mirrored = IsMirrored;
         UpdatePreview(bgr, mirrored);
+        diagnostics.OnUiWork(diagnostics.Now - started, "önizleme");
 
         if (isAnalyzing)
         {
@@ -260,8 +390,18 @@ public partial class ScanViewModel : ObservableObject, IDisposable
         isAnalyzing = true;
         try
         {
-            FaceReading reading = await Task.Run(() => FaceSampler.Analyze(bgr));
+            DetectedFace? hint = lastDetection is not null && DateTime.Now - lastDetectionAt < DetectionHold ? lastDetection : null;
+            double analysisStart = diagnostics.Now;
+            FaceReading reading = await Task.Run(() => FaceSampler.Analyze(bgr, hint));
+            diagnostics.OnAnalysis(diagnostics.Now - analysisStart);
+            if (reading.FromDetection && !reading.IsHeldDetection)
+            {
+                lastDetection = reading.ToDetectedFace();
+                lastDetectionAt = DateTime.Now;
+            }
+            double processStart = diagnostics.Now;
             if (!IsPhotoMode) ProcessReading(reading, mirrored, isStill: false);
+            diagnostics.OnUiWork(diagnostics.Now - processStart, "okuma işleme");
         }
         finally
         {
@@ -275,16 +415,23 @@ public partial class ScanViewModel : ObservableObject, IDisposable
     {
         lastReading = reading;
         IsDetected = reading.FromDetection;
-        UpdateMarkers(reading, mirrored);
+        CubeColor[] guesses = Guess(reading.Colors);
+        UpdateMarkers(reading, guesses, mirrored);
 
-        bool complete = reading.Guesses.All(g => g != CubeColor.None);
+        bool complete = guesses.All(g => g != CubeColor.None);
 
-        // Canlı 3D önizleme: yalnızca gerçekten bir yüz görülüyorsa (algılandı veya 9 kare okundu) ve
-        // okunan renkler değiştiyse güncellenir (boş arka plandaki rastgele renkler küpe yansımasın).
-        CubeColor[]? live = reading.FromDetection || complete ? reading.Guesses : null;
-        bool changed = live is null ? lastPublishedLive is not null
-                     : lastPublishedLive is null || !live.SequenceEqual(lastPublishedLive);
-        if (changed) PublishPreview(live);
+        // Sabit çerçeveden okuma (küp BULUNAMADI) hiçbir zaman kendiliğinden "sabit ✓" olmaz: çerçevede ne olduğu
+        // bilinmez (el, arka plan, yarısı çerçevede küp). Önceden bu okumalar da sabit sayılıyor ve yanlış yüz
+        // çekilebiliyordu. Kullanıcı isterse birkaç saniye sonra "Yine de al" ile alabilir.
+        bool cubeFound = reading.FromDetection;
+        // Küp bulunamasa da çalışır: aşırı pozlamada küp bulunamayabilir (gerçek bir karede oldu); o zaman kılavuz
+        // çerçevedeki okumaya bakılır ama en fazla 2 kademe karartılır (çerçevede beyaz bir duvar olabilir).
+        bool overexposed = !isStill && ControlExposure(reading, maxDarkening: cubeFound ? 6 : 2);
+
+        // Canlı 3D önizleme: yalnızca küp gerçekten bulunduysa ve okunan renkler değiştiyse güncellenir
+        // (sabit çerçevedeki el/arka plan renkleri küpe yansımasın).
+        LabColor[]? live = cubeFound ? reading.Colors : null;
+        if (LiveColorsChanged(live)) PublishPreview(live);
         if (isStill)
         {
             // Fotoğraf hareket etmez: tek okuma yeterli, sabitlik beklenmez.
@@ -293,7 +440,7 @@ public partial class ScanViewModel : ObservableObject, IDisposable
         }
         else
         {
-            tracker.Update(reading.Colors, reading.QualityOk, complete);
+            tracker.Update(reading.Colors, reading.QualityOk, complete && cubeFound);
         }
 
         StabilityProgress = tracker.Progress;
@@ -302,11 +449,31 @@ public partial class ScanViewModel : ObservableObject, IDisposable
         // Okuma tam ama 2,5 sn'dir kalite/sabitlik sağlanamıyorsa kullanıcı takılı kalmasın.
         CanForceCapture = complete && !IsStable && (DateTime.Now - unstableSince).TotalSeconds > 2.5;
 
+        // Yüzün görüntüdeki boyu (≈ 3 hücre aralığı). Çok büyükse küp kameraya fazla yakındır: web kameraları
+        // ≈ 15 cm'den yakına genellikle netleme yapamaz; bulanıklığın asıl sebebi budur.
+        double faceHeight = reading.CellSize / 0.86 * 3;
+        bool tooClose = !isStill && reading.FromDetection && faceHeight > FrameHeight * FaceSampler.TooCloseFraction;
+
+        if (notice is not null && DateTime.Now < noticeUntil)
+        {
+            QualityMessage = notice;
+            return;
+        }
+        notice = null;
+
         QualityMessage =
-            reading.QualityMessage.Length > 0 ? reading.QualityMessage
+            !cubeFound && !isStill ? "Küp bulunamadı. Küpü ≈ 20 cm uzakta, yüzü kameraya dik tutun; arkanızda pencere varsa ışığa dönün. " +
+                                     "Bulununca işaretler çıkartmaların üstüne oturur."
+            : tooClose && (reading.IsBlurry || !complete) ? "Küp kameraya çok yakın; biraz uzaklaştırın (≈ 20 cm). Kamera bu kadar yakına netleme yapamıyor."
+            : overexposed ? "Küp çok parlak görünüyor; açık renkler beyaza kayıyor. Oda ışığını açın veya küpü ekrandan biraz " +
+                            "uzaklaştırın (ekranın ışığı küpe vuruyor, kamera ise karanlık odaya göre ayarlı)."
+            : reading.QualityMessage.Length > 0
+                ? (reading.IsBlurry && !reading.HasGlare && !reading.IsTooDark
+                    ? "Görüntü bulanık; küpü sabit tutun ve kameradan ≈ 20 cm uzakta tutun."
+                    : reading.QualityMessage)
             : !complete ? (reading.FromDetection
-                ? "Bazı kareler okunamadı; küpü biraz daha yaklaştırın veya ışığa çevirin."
-                : "Küpü kameraya gösterin: yüz kesikli çerçevenin içinde ve ekranı doldurmaya yakın olsun.")
+                ? "Bazı kareler okunamadı; küpü ışığa çevirin veya biraz yaklaştırın."
+                : "Küpü kameraya gösterin (≈ 20 cm uzakta). Çerçeveye tam oturması gerekmez; küp bulunca işaretler çıkartmaların üstüne gelir.")
             : IsStable ? "Görüntü sabit ✓  “Bu yüzü al”a basın (Boşluk tuşu)."
             : "Sabit tutun…";
     }
@@ -334,7 +501,7 @@ public partial class ScanViewModel : ObservableObject, IDisposable
         }
     }
 
-    private void UpdateMarkers(FaceReading reading, bool mirrored)
+    private void UpdateMarkers(FaceReading reading, CubeColor[] guesses, bool mirrored)
     {
         for (int i = 0; i < 9; i++)
         {
@@ -345,7 +512,8 @@ public partial class ScanViewModel : ObservableObject, IDisposable
             cell.Left = x - reading.CellSize / 2;
             cell.Top = center.Y - reading.CellSize / 2;
             cell.Angle = mirrored ? -reading.AngleDegrees : reading.AngleDegrees;
-            cell.Fill = reading.Guesses[i] == CubeColor.None ? Brushes.Transparent : CubeColorPalette.GetBrush(reading.Guesses[i]);
+            // Ölçülen renk gösterilir (renk adı tahmini değil): kamera neyi okuyorsa kullanıcı onu görür.
+            cell.Fill = guesses[i] == CubeColor.None ? Brushes.Transparent : CubeColorPalette.MeasuredBrush(reading.Colors[i]);
             cell.HasGlare = reading.Cells[i].HasGlare;
         }
     }
@@ -464,23 +632,41 @@ public partial class ScanViewModel : ObservableObject, IDisposable
     // ------------------------------------------------------------------ Adımlar
 
     [RelayCommand(CanExecute = nameof(IsStable))]
-    private void Capture() => CaptureCurrent(tracker.AveragedColors ?? lastReading?.Colors);
+    private void Capture() => CaptureCurrent(tracker.AveragedColors ?? lastReading?.Colors, forced: false);
 
     /// <summary>Kalite uyarısı sürerken kullanıcının yine de çekmesi (renkler sonra kontrol ekranında düzeltilebilir).</summary>
     [RelayCommand(CanExecute = nameof(CanForceCapture))]
-    private void ForceCapture() => CaptureCurrent(lastReading?.Colors);
+    private void ForceCapture() => CaptureCurrent(lastReading?.Colors, forced: true);
 
-    private void CaptureCurrent(LabColor[]? colors)
+    private void CaptureCurrent(LabColor[]? colors, bool forced)
     {
         if (colors is null) return;
         int step = CurrentStep;
         session.Capture(step, colors);
-        UpdateThumbnail(step);
-        CheckCenter(step);
+        // Test dönemi: çekilen yüzün ham karesi + okunan renkler diske yazılır (fotoğraf modunda fotoğrafın kendisi).
+        diagnostics.SaveCapture(step, ScanSession.Steps[step].Face,
+                                IsPhotoMode ? photo?.Clone() : source?.TryGetLatestFrame(), lastReading, colors, forced);
+
+        // Aynı yüz ikinci kez gösterildiyse çekim KABUL EDİLMEZ. Önceden yalnızca küçük bir uyarı çıkıyor ve sonraki
+        // adıma geçiliyordu; uyarı bir sonraki çekimde siliniyordu (gerçek taramada oldu: ön yüz iki kez çekildi,
+        // bir yüz hiç çekilmedi, küp geçersiz çıktı). Açık renkli küpte merkez renklerinin adı olmadığı için
+        // kullanıcının yanlış yüzü göstermesi kolaydır; bu yüzden burada durdurulur.
         int duplicate = session.FindDuplicateOf(step);
         if (duplicate >= 0)
-            CenterWarning = $"Bu yüz, {ScanSession.Steps[duplicate].Title} ile aynı görünüyor. Aynı yüzü iki kez göstermiş " +
-                            $"olabilirsiniz; {ScanSession.Steps[step].Title} için “Tekrar çek”e basın.";
+        {
+            session.Clear(step);
+            tracker.Reset();
+            string text = $"Bu yüzü zaten çektin ({ScanSession.Steps[duplicate].Title}). Küpü çevir ve henüz çekilmemiş bir yüz göster.";
+            CenterWarning = text;
+            ShowNotice(text);
+            diagnostics.Note($"adım {step + 1} REDDEDİLDİ: adım {duplicate + 1} ile aynı yüz");
+            if (IsPhotoMode) LeavePhotoMode();
+            return;
+        }
+
+        UpdateThumbnail(step);
+        // Merkez rengi artık denetlenmez: yüzler serbest sırada gösterilebilir (yerleri sonunda bulunur).
+        CenterWarning = "";
         Captured?.Invoke();
         tracker.Reset();
         if (IsPhotoMode) LeavePhotoMode();
@@ -523,7 +709,9 @@ public partial class ScanViewModel : ObservableObject, IDisposable
     private void Finish()
     {
         timer.Stop();
-        Completed?.Invoke(session.Classify());
+        ScanResult result = session.Classify();
+        diagnostics.SaveResult(result);
+        Completed?.Invoke(result);
     }
 
     private void GoToStep(int index)
@@ -540,24 +728,19 @@ public partial class ScanViewModel : ObservableObject, IDisposable
         PublishPreview(null); // yeni yüzün canlı renkleri ilk okumada gelir
     }
 
+    /// <summary>
+    /// Çekilmiş TÜM yüzlerin küçük resimlerini yeniler: her yeni çekim yeni bir merkez (kalibrasyon) getirir,
+    /// bu yüzden önceki yüzlerin renk tahmini de düzelebilir.
+    /// </summary>
     private void UpdateThumbnail(int step)
     {
-        var capture = session.GetCapture(step)!;
-        for (int i = 0; i < 9; i++)
-            Steps[step].Thumbnail[i] = CubeColorPalette.GetBrush(ScanColorClassifier.GuessLive(capture[i]));
         Steps[step].IsDone = true;
-    }
-
-    /// <summary>Çekilen yüzün merkezi beklenen renkte değilse uyarır (farklı renk düzenli küpler olabilir; engellemez).</summary>
-    private void CheckCenter(int step)
-    {
-        Face face = ScanSession.Steps[step].Face;
-        CubeColor expected = CubeState.StandardCenterColor(face);
-        CubeColor seen = ScanColorClassifier.GuessLive(session.GetCapture(step)![4]);
-        CenterWarning = seen == expected ? "" :
-            $"{ScanSession.Steps[step].Title}: merkezin {CubeColorInfo.TurkishName(expected).ToLowerInvariant()} olması beklenirdi, " +
-            $"{CubeColorInfo.TurkishName(seen).ToLowerInvariant()} görüldü. Doğru yüzü gösterdiyseniz (farklı renk düzenli küp) devam edebilirsiniz; " +
-            "değilse “Tekrar çek”e basın.";
+        for (int s = 0; s < Steps.Count; s++)
+        {
+            if (session.GetCapture(s) is not { } capture) continue;
+            for (int i = 0; i < 9; i++)
+                Steps[s].Thumbnail[i] = CubeColorPalette.MeasuredBrush(capture[i]);
+        }
     }
 
     public void Dispose()

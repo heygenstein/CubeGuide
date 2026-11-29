@@ -17,6 +17,19 @@ public sealed record FaceReading(
     double Sharpness, bool IsBlurry, bool HasGlare, bool IsTooDark)
 {
     public bool QualityOk => !IsBlurry && !HasGlare && !IsTooDark;
+
+    /// <summary>
+    /// Küp aşırı parlak (pozlama fazla): 9 karenin en az 7'si beyaza yakın (açıklık ≥ 90). Bu durumda açık renkler
+    /// beyaza kayar ve okunan renkler güvenilmez. Gerçek karelerle ayarlandı: doğru okunan 8 karede en çok 6 kare,
+    /// renkleri solmuş 2 karede 8 ve 9 kare bu açıklığın üstündeydi.
+    /// </summary>
+    public bool IsWashedOut => Cells.Count(c => c.Color.L >= 90) >= 7;
+
+    /// <summary>Bu karede yüz bulunamadı; az önce bulunan yer kullanıldı (bkz. <see cref="FaceSampler.Analyze"/>).</summary>
+    public bool IsHeldDetection { get; init; }
+
+    /// <summary>Okumanın yeri, sonraki karelerde "az önce bulunan yer" olarak kullanılmak üzere.</summary>
+    public DetectedFace ToDetectedFace() => new(CellCenters, (float)CellSize, (float)AngleDegrees, 9);
     public LabColor[] Colors => Cells.Select(c => c.Color).ToArray();
     public CubeColor[] Guesses => Cells.Select(c => c.LiveGuess).ToArray();
 
@@ -37,8 +50,18 @@ public sealed record FaceReading(
 /// </summary>
 public static class FaceSampler
 {
-    /// <summary>Sabit ızgaranın, görüntünün kısa kenarına oranı.</summary>
-    public const double GridFraction = 0.62;
+    /// <summary>
+    /// Sabit ızgaranın, görüntünün kısa kenarına oranı.
+    ///
+    /// Neden küçük? 5,7 cm'lik bir küp, tipik bir web kamerasında (dikey görüş açısı ≈ 43°) görüntü yüksekliğinin
+    /// %62'sini kaplamak için ≈ 11 cm'ye kadar yaklaştırılmalıdır. Çoğu laptop kamerası bu kadar yakına netleme
+    /// yapamaz (bir kısmı sabit odaklıdır): görüntü bulanıklaşır, otomatik odak "avlanır". %40 ≈ 18-20 cm'dir;
+    /// kameraların çoğu burada nettir ve 720p'de bir çıkartma yine ≈ 90 piksel olur.
+    /// </summary>
+    public const double GridFraction = 0.40;
+
+    /// <summary>Yüz, görüntü yüksekliğinin bu oranından büyükse küp kameraya fazla yakındır (netleme zorlaşır).</summary>
+    public const double TooCloseFraction = 0.62;
 
     /// <summary>Hücrenin okunan iç bölgesinin oranı.</summary>
     public const double InnerFraction = 0.5;
@@ -60,13 +83,30 @@ public static class FaceSampler
         return new Rect((width - side) / 2, (height - side) / 2, side, side);
     }
 
-    /// <summary>Kamera karesi: önce otomatik algılama, olmazsa sabit ızgara.</summary>
-    public static FaceReading Analyze(Mat frame)
+    /// <summary>
+    /// Kamera karesi: önce otomatik algılama; olmazsa <paramref name="recentDetection"/> (az önce bulunan yer),
+    /// o da yoksa sabit ızgara.
+    ///
+    /// Neden "az önce bulunan yer"? Gerçek kamerada algılama arada bir kare kaçırır (otomatik odak, parmak, yansıma).
+    /// O karede sabit ızgaraya atlamak işaretleri zıplatır ve sabitlik sayacını bozar. Kısa bir süre (çağıran
+    /// belirler) son bilinen yerden okumak, küp yerinde durduğu sürece aynı renkleri verir; küp hareket ettiyse
+    /// renkler değişir ve sabitlik zaten sıfırlanır.
+    /// </summary>
+    public static FaceReading Analyze(Mat frame, DetectedFace? recentDetection = null)
     {
         using Mat bgr = EnsureBgr(frame);
-        DetectedFace? detected = StickerDetector.Detect(bgr);
-        if (detected is not null)
-            return Read(bgr, detected.Centers, detected.CellSize, detected.AngleDegrees, fromDetection: true);
+        // Sis düzeltmesi YALNIZCA küpü BULMAK için kullanılır; renkler her zaman ham görüntüden okunur.
+        // Neden? Düzeltmenin gücü karenin geri kalanına bağlıdır (en koyu piksellere). Arka plan değişince aynı
+        // çıkartma farklı renk okunur; açık (pastel) renklerde beyaz turuncuya, pembe şeftaliye kayabiliyordu.
+        // Altı yüz birbirleriyle karşılaştırıldığı için her yüz AYNI şekilde ölçülmelidir (gerçek karelerle bulundu).
+        using Mat enhanced = bgr.Clone();
+        RemoveHaze(enhanced);
+        // Önce parça parça arama (klasik, siyah çerçeveli küplerde hızlı ve kesin); bulamazsa ızgara şablonu
+        // (çıkartmasız / açık renkli küpler). Şablon, az önce bulunan yerin çevresinden aramaya başlar.
+        DetectedFace? fresh = StickerDetector.Detect(enhanced) ?? GridFitDetector.Detect(enhanced, recentDetection);
+        if ((fresh ?? recentDetection) is { } detected)
+            return Read(bgr, detected.Centers, detected.CellSize, detected.AngleDegrees, fromDetection: true)
+                with { IsHeldDetection = fresh is null };
 
         Rect grid = GridRect(bgr.Width, bgr.Height);
         float cell = grid.Width / 3f;
@@ -84,7 +124,7 @@ public static class FaceSampler
     public static FaceReading AnalyzeQuad(Mat image, Point2f[] corners)
     {
         if (corners.Length != 4) throw new ArgumentException("Dört köşe gerekli.", nameof(corners));
-        using Mat bgr = EnsureBgr(image);
+        using Mat bgr = EnsureBgr(image); // renkler ham görüntüden (bkz. Analyze)
         const int size = 600;
         Point2f[] target = [new(0, 0), new(size, 0), new(size, size), new(0, size)];
         using Mat transform = Cv2.GetPerspectiveTransform(corners, target);
@@ -147,10 +187,15 @@ public static class FaceSampler
 
         if (innerColor is null || innerTotal - innerSaturated < innerTotal * 0.15)
         {
-            // İç bölge neredeyse tamamen doymuş: halkanın rengi karar verir.
+            // İç bölge neredeyse tamamen doymuş (kamera 255'e kesmiş). Gerçek renk, parçanın kesilmemiş KENAR
+            // bölgesinden okunur. DİKKAT: Önceden halka "az renkli" ise sabit beyaz (97,0,0) yazılıyordu; açık renkli
+            // (pastel) küplerde turuncu/pembe merkez böylece BEYAZ kaydediliyordu ve tüm sınıflandırma bozuluyordu.
             var (ringColor, _, _) = MedianLab(surrounding);
-            if (ringColor is { } ring && ring.RelativeChroma >= ScanColorClassifier.WhiteChromaLimit && ring.L > 15)
-                return new CellReading(ring, ScanColorClassifier.GuessLive(ring), glareFraction, HasGlare: true);
+            if (ringColor is { } ring && ring.L > 15)
+            {
+                bool coloredRing = ring.RelativeChroma >= ScanColorClassifier.WhiteChromaLimit;
+                return new CellReading(ring, ScanColorClassifier.GuessLive(ring), glareFraction, HasGlare: coloredRing);
+            }
             return new CellReading(new LabColor(97, 0, 0), CubeColor.White, glareFraction, HasGlare: false);
         }
 
@@ -222,20 +267,75 @@ public static class FaceSampler
         using var magnitude = new Mat();
         Cv2.Magnitude(gx, gy, magnitude);
 
-        magnitude.GetArray(out float[] gradients);
-        gray.GetArray(out byte[] intensities);
-        double strongEdge = Percentile(gradients, 0.98);
-        double contrast = Percentile(intensities.Select(b => (float)b).ToArray(), 0.95)
-                        - Percentile(intensities.Select(b => (float)b).ToArray(), 0.05);
-        if (contrast < 15) return 0; // neredeyse düz görüntü: kenar yok
-        return 100 * strongEdge / (8 * contrast); // Sobel 3×3 eğimi 8 ile ölçeklenmiştir
+        // Dilimler havuzdan alınan tek bir tamponda sıralanarak bulunur. Önceden her karede ≈ 2 MB geçici dizi
+        // oluşuyordu; bu büyük nesne yığınına düşüp neredeyse her analizde TAM çöp toplamayı tetikliyordu
+        // (tüm uygulama, arayüz dahil, kısa süre durur → kamera açıkken donma hissi).
+        float[] buffer = System.Buffers.ArrayPool<float>.Shared.Rent(300 * 300);
+        try
+        {
+            Span<float> values = buffer.AsSpan(0, magnitude.Rows * magnitude.Cols);
+            magnitude.AsSpan<float>().CopyTo(values);
+            values.Sort();
+            double strongEdge = PercentileOfSorted(values, 0.98);
+
+            ReadOnlySpan<byte> intensities = gray.AsSpan<byte>();
+            values = buffer.AsSpan(0, intensities.Length);
+            for (int i = 0; i < intensities.Length; i++) values[i] = intensities[i];
+            values.Sort();
+            double contrast = PercentileOfSorted(values, 0.95) - PercentileOfSorted(values, 0.05);
+            if (contrast < 15) return 0; // neredeyse düz görüntü: kenar yok
+            return 100 * strongEdge / (8 * contrast); // Sobel 3×3 eğimi 8 ile ölçeklenmiştir
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<float>.Shared.Return(buffer);
+        }
     }
 
-    private static double Percentile(float[] values, double fraction)
+    private static double PercentileOfSorted(ReadOnlySpan<float> sorted, double fraction) =>
+        sorted[(int)Math.Clamp(fraction * (sorted.Length - 1), 0, sorted.Length - 1)];
+
+    /// <summary>Görüntünün en koyu kısmı bundan açıksa "sisli" sayılır ve düzeltilir.</summary>
+    public const int HazeBlackLevel = 30;
+
+    /// <summary>
+    /// Sis/perde düzeltmesi. Arkadan gelen ışık (pencere) veya kirli mercek, görüntünün HER pikseline aynı açık
+    /// griyi ekler: Görüntü = (1−h)·Gerçek + h·Perde. Sonuç: hiçbir yer gerçekten koyu değildir, renkler solar
+    /// (doygunluk düşer; renkli kareler beyaz sanılır), kenarlar zayıflar (küp bulunamaz).
+    ///
+    /// Düzeltme: görüntünün en koyu kısımlarının (%1'lik dilim) seviyesi perdenin ölçüsüdür. Bu seviye her
+    /// pikselden çıkarılır ve aralık yeniden 0-255'e gerilir. Sis yoksa (en koyu kısım zaten koyuysa) dokunulmaz.
+    /// Çıkarılan değer tüm kanallarda aynıdır: renk dengesi bozulmaz, yalnızca perde kalkar.
+    /// </summary>
+    public static void RemoveHaze(Mat bgr)
     {
-        var sorted = (float[])values.Clone();
-        Array.Sort(sorted);
-        return sorted[(int)Math.Clamp(fraction * (sorted.Length - 1), 0, sorted.Length - 1)];
+        using var darkest = new Mat();
+        Mat[] channels = Cv2.Split(bgr);
+        try
+        {
+            Cv2.Min(channels[0], channels[1], darkest);
+            Cv2.Min(darkest, channels[2], darkest);
+        }
+        finally
+        {
+            foreach (var c in channels) c.Dispose();
+        }
+
+        using var hist = new Mat();
+        Cv2.CalcHist([darkest], [0], null, hist, 1, [256], [new Rangef(0, 256)]);
+        double total = darkest.Rows * darkest.Cols, sum = 0;
+        int black = 0;
+        for (int i = 0; i < 256; i++)
+        {
+            sum += hist.At<float>(i);
+            if (sum >= total * 0.01) { black = i; break; }
+        }
+        if (black <= HazeBlackLevel) return;
+
+        // Hafif bir koyu pay bırakılır (gerçek siyah 0 değil, ≈ 15): aşırı düzeltme gürültüyü büyütmesin.
+        double offset = black - 15;
+        double gain = 255.0 / (255.0 - offset);
+        bgr.ConvertTo(bgr, -1, gain, -offset * gain);
     }
 
     /// <summary>Bazı kameralar 4 kanallı (BGRA) veya gri kare verir; hepsini 3 kanallı BGR'ye çevirir.</summary>

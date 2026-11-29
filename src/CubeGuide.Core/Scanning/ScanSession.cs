@@ -15,18 +15,22 @@ public sealed class ScanSession
 {
     public static readonly IReadOnlyList<ScanStep> Steps =
     [
-        new(Face.F, Face.U, "Ön yüz (F)",
-            "Yeşil merkezli yüzü kameraya göster. Beyaz merkez yukarıda olsun."),
-        new(Face.R, Face.U, "Sağ yüz (R)",
-            "Küpü sola çevir: kırmızı merkezli yüz kameraya baksın. Beyaz merkez hâlâ yukarıda."),
-        new(Face.B, Face.U, "Arka yüz (B)",
-            "Bir kez daha sola çevir: mavi merkezli yüz kameraya baksın. Beyaz merkez yukarıda."),
-        new(Face.L, Face.U, "Sol yüz (L)",
-            "Bir kez daha sola çevir: turuncu merkezli yüz kameraya baksın. Beyaz merkez yukarıda."),
-        new(Face.U, Face.B, "Üst yüz (U)",
-            "Önce yeşil yüzü yeniden kameraya çevir, sonra küpü kendine doğru devir: beyaz merkez kameraya, mavi merkez yukarı baksın."),
-        new(Face.D, Face.F, "Alt yüz (D)",
-            "Yeşil yüz kameraya bakacak şekilde başa dön, sonra küpü öteye devir: sarı merkez kameraya, yeşil merkez yukarı baksın."),
+        // Yönergeler bilerek renk adı ve "sola/sağa" içermez: kullanıcı kameraya baktığı için yönler ona ters gelir,
+        // açık renkli küplerde de merkez renklerinin adı yoktur (gerçek taramalarda ikisi de hataya yol açtı).
+        // Yüzler herhangi bir sırada ve yönde gösterilebilir; yerleri sonunda parça renklerinden bulunur
+        // (ScanOrientationFixer). Face/UpFace yalnızca 3D rehberin önerdiği sırayı belirler.
+        new(Face.F, Face.U, "1. yüz (ön)",
+            "Küpün herhangi bir yüzünü kameraya göster. Bu yüz ön yüz olur: çözerken küpü bu yüz sana dönük tutacaksın."),
+        new(Face.R, Face.U, "2. yüz",
+            "Küpü yana çevir ve henüz çekmediğin bir yüz göster. Sıra ve yön önemli değil."),
+        new(Face.B, Face.U, "3. yüz",
+            "Yine çevir ve henüz çekmediğin bir yüz göster. Sıra ve yön önemli değil."),
+        new(Face.L, Face.U, "4. yüz",
+            "Yine çevir ve henüz çekmediğin bir yüz göster. Sıra ve yön önemli değil."),
+        new(Face.U, Face.B, "5. yüz",
+            "Küpü devir ve henüz çekmediğin bir yüz göster (üst ya da alt). Sıra ve yön önemli değil."),
+        new(Face.D, Face.F, "6. yüz",
+            "Son yüz: henüz çekmediğin yüzü göster. Sıra ve yön önemli değil."),
     ];
 
     private readonly LabColor[]?[] captured = new LabColor[6][];
@@ -89,16 +93,28 @@ public sealed class ScanSession
     /// </summary>
     public ScanResult Classify()
     {
-        ScanResult raw = ScanColorClassifier.ClassifyAll(BuildFaceletSamples());
+        LabColor[] samples = BuildFaceletSamples();
+        ScanResult raw = ScanColorClassifier.ClassifyAll(samples);
         OrientationFix? fix = ScanOrientationFixer.TryFix(raw.Cube);
         if (fix is null) return raw;
 
-        var notes = FaceInfo.All
-            .Where(f => fix.QuarterTurnsPerFace[(int)f] != 0)
-            .Select(f => $"{FaceInfo.TurkishName(f)} yüz ({f}) yan tutulmuş görünüyordu; " +
-                         $"{fix.QuarterTurnsPerFace[(int)f] * 90}° döndürülerek otomatik düzeltildi.")
-            .ToList();
-        return new ScanResult(fix.Cube, ScanOrientationFixer.RotateFlags(raw.IsUncertain, fix.QuarterTurnsPerFace)) { Notes = notes };
+        var notes = new List<string>();
+        if (fix.MovedFaceCount > 0)
+            notes.Add("Yüzler önerilenden farklı sırada gösterilmiş; her yüzün küpteki yeri ve yönü parça renklerinden " +
+                      "otomatik bulundu. İlk çektiğin yüz ön yüzdür.");
+        else
+            notes.AddRange(FaceInfo.All
+                .Where(f => fix.QuarterTurnsPerFace[(int)f] != 0)
+                .Select(f => $"{FaceInfo.TurkishName(f)} yüz ({f}) yan tutulmuş görünüyordu; " +
+                             $"{fix.QuarterTurnsPerFace[(int)f] * 90}° döndürülerek otomatik düzeltildi."));
+
+        // Yerleştirme ÖLÇÜMLERE uygulanıp renkler yeniden sınıflandırılır. Renk adları yüzlerin YERİNE göre verildiği
+        // için (ör. sağdaki merkez "kırmızı"), yer değişince adlar da yeni yerlere göre yeniden verilmelidir.
+        ScanResult arranged = ScanColorClassifier.ClassifyAll(fix.Apply(samples));
+        if (CubeValidator.Validate(arranged.Cube).IsValid)
+            return arranged with { Notes = notes };
+        // Beklenmez (aynı kümeler, yalnızca adlar değişir); yine de düzeltilmiş küpün kendisi kullanılır.
+        return new ScanResult(fix.Cube, fix.Apply(raw.IsUncertain)) { Notes = notes, Shades = raw.Shades };
     }
 
     /// <summary>

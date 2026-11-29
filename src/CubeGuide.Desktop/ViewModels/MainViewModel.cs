@@ -350,6 +350,9 @@ public partial class MainViewModel : ObservableObject
         pendingMoves.Clear();
         QueuedMoveCount = 0;
         LastScramble = "";
+        // Küp, kullanıcının küpünün GERÇEK tonlarıyla çizilsin (kamerada ölçülen; ör. pastel pembe, şeftali).
+        if (result.Shades.Count == 6)
+            Rendering.CubeColorPalette.SetShades(result.Shades.ToDictionary(s => s.Key, s => Rendering.CubeColorPalette.MeasuredColor(s.Value)));
         cube.CopyFrom(result.Cube);
         IsEditorOpen = true;
         for (int i = 0; i < Stickers.Count; i++)

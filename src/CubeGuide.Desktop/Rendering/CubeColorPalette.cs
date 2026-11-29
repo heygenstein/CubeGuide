@@ -11,7 +11,28 @@ public static class CubeColorPalette
     private static readonly Dictionary<CubeColor, Material> materials = new();
     private static readonly Dictionary<CubeColor, Material> previewMaterials = new();
 
-    public static Color ToColor(CubeColor color) => color switch
+    private static IReadOnlyDictionary<CubeColor, Color>? shades;
+
+    /// <summary>Renk tonları değişti (küp taranınca): ekrandaki fırçalar yeniden alınmalı.</summary>
+    public static event Action? Changed;
+
+    /// <summary>
+    /// Küpü kullanıcının küpünün GERÇEK tonlarıyla çizer (taramada ölçülen). null: standart renklere dön.
+    /// Tüm çizimler (3D küp, açılım, palet, hamle çıkartmaları) bu tabloyu kullandığından hepsi birlikte değişir.
+    /// </summary>
+    public static void SetShades(IReadOnlyDictionary<CubeColor, Color>? newShades)
+    {
+        shades = newShades;
+        brushes.Clear();
+        materials.Clear();
+        previewMaterials.Clear();
+        Changed?.Invoke();
+    }
+
+    public static Color ToColor(CubeColor color) =>
+        shades is not null && shades.TryGetValue(color, out Color shade) ? shade : StandardColor(color);
+
+    private static Color StandardColor(CubeColor color) => color switch
     {
         CubeColor.White => Color.FromRgb(0xF4, 0xF4, 0xF4),
         CubeColor.Yellow => Color.FromRgb(0xFF, 0xD5, 0x00),
@@ -49,6 +70,41 @@ public static class CubeColorPalette
             group.Freeze();
             material = group;
             materials[color] = material;
+        }
+        return material;
+    }
+
+    /// <summary>
+    /// Kamerada ÖLÇÜLEN rengin ekrandaki karşılığı (renk adı tahmini değil), AYNI tonda: kamera ne görüyorsa o
+    /// gösterilir (pastel küpte açık pembe açık pembe kalır; doygunluk artırılmaz).
+    /// </summary>
+    public static Color MeasuredColor(Core.Scanning.LabColor lab)
+    {
+        var (r, g, b) = lab.ToRgb();
+        return Color.FromRgb(r, g, b);
+    }
+
+    public static SolidColorBrush MeasuredBrush(Core.Scanning.LabColor lab)
+    {
+        var brush = new SolidColorBrush(MeasuredColor(lab));
+        brush.Freeze();
+        return brush;
+    }
+
+    private static readonly Dictionary<(int, bool), Material> measuredMaterials = new();
+
+    /// <summary>Ölçülen renk için 3D malzeme (renkler 8'lik adımlara yuvarlanıp önbelleğe alınır).</summary>
+    public static Material GetMeasuredMaterial(Color color, bool preview)
+    {
+        int key = (color.R >> 3) << 10 | (color.G >> 3) << 5 | (color.B >> 3);
+        if (!measuredMaterials.TryGetValue((key, preview), out var material))
+        {
+            var group = new MaterialGroup();
+            group.Children.Add(new DiffuseMaterial(new SolidColorBrush(Color.FromArgb(preview ? (byte)205 : (byte)255, color.R, color.G, color.B))));
+            group.Children.Add(new SpecularMaterial(new SolidColorBrush(Color.FromArgb(preview ? (byte)140 : (byte)60, 255, 255, 255)), preview ? 60 : 40));
+            group.Freeze();
+            material = group;
+            measuredMaterials[(key, preview)] = material;
         }
         return material;
     }

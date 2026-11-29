@@ -24,6 +24,7 @@ public partial class StickerViewModel : ObservableObject
 
     public StickerViewModel(int index)
     {
+        CubeColorPalette.Changed += () => OnPropertyChanged(nameof(Fill)); // küpün tonları değişince yeniden çiz
         Index = index;
         Face = FaceletGeometry.FaceOf(index);
         Row = index % 9 / 3;

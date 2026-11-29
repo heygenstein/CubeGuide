@@ -7,6 +7,12 @@ public sealed record ScanResult(CubeState Cube, bool[] IsUncertain)
 
     /// <summary>Kullanıcıya gösterilecek açıklamalar (ör. otomatik yön düzeltmesi).</summary>
     public IReadOnlyList<string> Notes { get; init; } = [];
+
+    /// <summary>
+    /// Kullanıcının küpünün GERÇEK renk tonları: her renge atanan 9 karenin kamerada ölçülen ortalaması.
+    /// Uygulama küpü standart renkler yerine bu tonlarla çizer (ör. pastel küpte açık pembe, şeftali, nane).
+    /// </summary>
+    public IReadOnlyDictionary<CubeColor, LabColor> Shades { get; init; } = new Dictionary<CubeColor, LabColor>();
 }
 
 /// <summary>
@@ -52,6 +58,40 @@ public static class ScanColorClassifier
     }
 
     /// <summary>
+    /// Kalibre edilmiş canlı tahmin. Çekilmiş yüzlerin MERKEZLERİ, o rengin kullanıcının ışığında ve kamerasında
+    /// gerçekte nasıl göründüğünü söyler (merkezin rengi yüzden bellidir). Sabit ton eşikleri ise kameranın beyaz
+    /// dengesi kaydığında (ör. sarı ev ışığında kırmızı turuncuya, turuncu sarıya kayar) yanılır.
+    ///
+    /// Temkinli kural (sabit eşiklerden kötü olmaması için):
+    ///  - Sabit tahminin rengi biliniyorsa: bilinen merkezlerden EN YAKINI seçilir (ölçülmüş gerçek renkler arasında
+    ///    karar vermek, ton eşiğinden güvenilirdir).
+    ///  - Bilinmiyorsa: sabit tahmin kalır; ancak kare bilinen bir merkeze ÇOK yakınsa o renk seçilir.
+    /// Hiç merkez bilinmiyorsa <see cref="GuessLive"/> ile aynıdır.
+    /// </summary>
+    public static CubeColor GuessCalibrated(LabColor color, IReadOnlyDictionary<CubeColor, LabColor> knownCenters)
+    {
+        CubeColor basic = GuessLive(color);
+        if (basic == CubeColor.None || knownCenters.Count == 0) return basic;
+
+        CubeColor nearest = basic;
+        double nearestDistance = double.MaxValue;
+        foreach (var (name, measured) in knownCenters)
+        {
+            double distance = color.ChromaticDistanceTo(measured);
+            if (distance < nearestDistance)
+            {
+                nearestDistance = distance;
+                nearest = name;
+            }
+        }
+        if (knownCenters.ContainsKey(basic)) return nearest;
+        return nearestDistance < CalibratedMatchDistance ? nearest : basic;
+    }
+
+    /// <summary>Bilinen bir merkeze bu uzaklıktan yakın kare, o renkte sayılır (aynı çıkartmanın kare-kare farkı ≈ 2-6).</summary>
+    public const double CalibratedMatchDistance = 10;
+
+    /// <summary>
     /// 54 ölçümü (URFDLB kare sırası) sınıflandırır. Merkezlerin hangi renk olduğu, merkezlerin canlı
     /// tahminleri ile standart renkler arasında yine Macar algoritmasıyla (birebir) belirlenir.
     /// </summary>
@@ -95,7 +135,15 @@ public static class ScanColorClassifier
             bool close = second < nearest * AmbiguityRatio + 1e-9 && second - nearest < 30;
             uncertain[i] = forcedAway || close;
         }
-        return new ScanResult(cube, uncertain);
+
+        // Her rengin tonu: o renge atanan 9 ölçümün ortalaması (tek bir kareden daha güvenilir).
+        var shades = new Dictionary<CubeColor, LabColor>();
+        for (int k = 0; k < 6; k++)
+        {
+            var members = Enumerable.Range(0, 54).Where(i => assignment[i] / 9 == k).Select(i => samples[i]).ToList();
+            shades[centerColors[k]] = new LabColor(members.Average(m => m.L), members.Average(m => m.A), members.Average(m => m.B));
+        }
+        return new ScanResult(cube, uncertain) { Shades = shades };
     }
 
     /// <summary>

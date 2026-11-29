@@ -9,11 +9,17 @@ namespace CubeGuide.Core.Scanning;
 /// Küp hareket ederse veya görüntü bulanıklaşırsa değerler sıçrar ve sayaç sıfırlanır.
 ///
 /// Çekimde tek bir kare yerine son sabit karelerin ortalaması kullanılır: kamera gürültüsü azalır.
+///
+/// Tek tük kötü kare (otomatik odağın kısa "avlanması", bir karelik algılama kaçırması) ilerlemeyi SIFIRLAMAZ:
+/// o kare yalnızca atlanır. Sorun art arda <c>maxBadFrames</c>'i aşarsa (gerçek bulanıklık, kalıcı parlama,
+/// küp kadrajdan çıktı) sayaç sıfırlanır.
 /// </summary>
-public sealed class StabilityTracker(int requiredFrames = 10, double maxChromaticChange = 8, double maxLightnessChange = 12)
+public sealed class StabilityTracker(
+    int requiredFrames = 10, double maxChromaticChange = 8, double maxLightnessChange = 12, int maxBadFrames = 3)
 {
     private readonly List<LabColor[]> window = [];
     private LabColor[]? last;
+    private int badStreak;
 
     /// <summary>Art arda sabit kalan kare sayısı.</summary>
     public int StableFrames { get; private set; }
@@ -25,15 +31,17 @@ public sealed class StabilityTracker(int requiredFrames = 10, double maxChromati
 
     /// <summary>
     /// Yeni kareyi işler. <paramref name="qualityOk"/> false (bulanık, parlama, karanlık) veya
-    /// <paramref name="complete"/> false (bazı hücreler çıkartma değil) ise sayaç sıfırlanır.
+    /// <paramref name="complete"/> false (bazı hücreler çıkartma değil) ise kare atlanır; bu art arda
+    /// <c>maxBadFrames</c>'i aşarsa sayaç sıfırlanır.
     /// </summary>
     public void Update(IReadOnlyList<LabColor> colors, bool qualityOk, bool complete)
     {
         if (!qualityOk || !complete)
         {
-            Reset();
+            if (++badStreak > maxBadFrames) Reset();
             return;
         }
+        badStreak = 0;
 
         bool steady = last is not null && Enumerable.Range(0, colors.Count).All(i =>
             colors[i].ChromaticDistanceTo(last[i]) <= maxChromaticChange &&
@@ -73,5 +81,6 @@ public sealed class StabilityTracker(int requiredFrames = 10, double maxChromati
         StableFrames = 0;
         window.Clear();
         last = null;
+        badStreak = 0;
     }
 }
